@@ -1,0 +1,71 @@
+# 玄同 Worker 节点库（xuantong_worker）
+
+本仓库收录**基于玄同 Worker SDK 开发的 worker 节点实现**：官方维护的节点变体与第三方贡献的节点，
+按当前支持的节点类型分目录存放。
+
+- 平台主仓（master / 控制台 / 内置 worker）：<https://github.com/pkcn445/xuantong>
+- Worker SDK：`xuantong/sdk`（独立 Go 模块，含五类节点 SDK、协议规范与示例）
+- 接入方式：worker 启动不注册、无心跳；操作员在控制台「节点管理」按 IP、gRPC 端口与 16 位接入
+  密钥添加，master 在业务调用时按需拨号、用完即关。
+
+> 与主仓相同，本仓库只用于取得明确书面授权的资产与隔离实验环境。
+
+## 目录分类
+
+| 目录 | 节点类型 | 规范标识 | SDK 包 | 说明 |
+|---|---|---|---|---|
+| [`listener/`](listener/) | 监听器节点（协议中立） | 内置 `http/v1`；第三方可自声明 `tcp/v1` 等 | `sdk/listenerworker` | 后门回连监听、主机台账、任务队列、后门编译菜单 |
+| [`pty/`](pty/) | 终端节点 | `pty/v1` | `sdk/ptyworker` | 浏览器 ↔ 被控端终端会话中继 |
+| [`file/`](file/) | 文件管理节点 | `file/v1` | `sdk/fileworker` | 对象存储、凭据本、curl 上传、直传凭据 |
+| [`nc/`](nc/) | NC 节点 | `nc/v1` | `sdk/ncworker` | 裸 TCP 反弹 shell 接管与终端 |
+| [`proxy/`](proxy/) | 代理节点 | `proxy/v1` | `sdk/proxyworker` | 端口转发 / SOCKS5 / 互联通道 / 横向中继 |
+
+## 目录约定
+
+每个类型目录下，**一个实现一个子目录**：
+
+```
+listener/
+  <worker-name>/
+    README.md             # 协议、端口、回连方式、能力清单、配置字段
+    config.example.json   # 无密钥配置模板（真实配置由首启 --init 生成）
+    *.go
+```
+
+- 目录名用小写短横线（如 `my-tcp-listener`），必要时加作者/组织前缀（如 `acme-dns`）；
+- 每个实现必须有 README 与 `config.example.json`；
+- 需要独立 Go module 的实现把 `go.mod` 放在实现目录内，通过 `replace xuantong/sdk => …` 引用 SDK。
+
+## 开发一个 worker
+
+1. 阅读 SDK 说明与规范：`sdk/README.md`、`sdk/spec/`（RPC 总则与五类服务逐方法规范）；
+2. 在对应类型目录下创建实现，实现 `Service` 接口并调用 `Run` 启动 gRPC 服务；
+3. 在 `GetStatus` 的 `WorkerStatus.spec` 声明规范标识，在 `capability_json` 上报能力清单
+   （`xt-caps/v1`），在 `meta_json.features` 声明可选特性；
+4. 本地自检：`gofmt`、`go vet ./...`、`go test ./...`；启动节点后用 SDK 的 `workercheck` 做
+   黑盒合规检查；
+5. 按 [CONTRIBUTING.md](CONTRIBUTING.md) 提交 PR。
+
+> SDK 内的 `sdk/examples/listener-tcp` 与 `sdk/examples/beacon-tcp` 是一对可运行的最小示例
+> （私有 TCP 行协议），可作为新节点实现的起点。
+
+## 代码提交标准
+
+与主仓 `pkcn445/xuantong` 保持一致：
+
+- `main` 受保护：必须走 Pull Request、至少 **1 个 approval**、需解决 review 对话，禁止强推与删除；
+- 外部开发者走 **Fork → 分支 → PR**；官方维护者从本仓拉分支提 PR（管理员保留 bypass 权限）；
+- 分支命名：`feat/<type>-<name>`、`fix/<type>-<name>`、`docs/<...>`；
+- 提交信息沿用主仓风格（Conventional Commits）：`feat(listener): ...`、`fix(pty): ...`、`docs: ...`；
+- 提交前跑 `gofmt`、`go vet ./...`、`go test ./...`；行为变更同步更新 README 与配置示例；
+- 不提交任何密钥、`key.txt`、数据库、本地配置或日志（见 `.gitignore`）；
+- 贡献代码默认以 MIT 许可证授权。
+
+## 许可证
+
+[MIT](LICENSE)，Copyright (c) 2026 script boy。
+
+## 免责声明
+
+本仓库与玄同平台一样，只应用于取得明确书面授权的资产与隔离实验环境。使用者需自行确认授权范围
+并遵守当地法律法规；作者不对任何未授权使用或由此造成的损失负责。

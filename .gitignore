@@ -1,0 +1,21 @@
+# 节点运行时产物（含接入密钥与会话数据，绝不入库）
+key.txt
+config.json
+*_sdk.json
+*.db
+*.db-shm
+*.db-wal
+certs/
+rpc-certs/
+logs/
+*.log
+
+# 构建产物
+dist/
+bin/
+*.exe
+*.test
+
+# 本地环境覆盖
+.env
+.env.*
