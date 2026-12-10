@@ -1,0 +1,18 @@
+{
+  "_comment": "tcp.json（本节点数据面配置）示例。真实文件由节点首次启动/安装脚本生成，PSK 由目标机随机生成；不要把本模板直接当配置用。字段说明见 README「配置」。",
+  "listen": "0.0.0.0:27901",
+  "psk": "<64 位 hex，首装由节点随机生成；手工部署时用 tcp.json 里已有的值>",
+  "allow_from": [],
+  "max_sessions": 256,
+  "lateral": {
+    "enabled": false,
+    "listen": "0.0.0.0:27902",
+    "public_host": "",
+    "builder": {
+      "go_bin": "/usr/local/go/bin/go",
+      "beacon_src": "/opt/xuantong/tcp-listener/beacons/beacon-tcp",
+      "work_dir": "/opt/xuantong/tcp-listener/build",
+      "target_go_bin": "/opt/xuantong/tcp-listener/tools/go1.20/bin/go"
+    }
+  }
+}

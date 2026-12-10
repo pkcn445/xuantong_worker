@@ -7,6 +7,8 @@
 - Worker SDK：`xuantong/sdk`（独立 Go 模块，含五类节点 SDK、协议规范与示例）
 - 接入方式：worker 启动不注册、无心跳；操作员在控制台「节点管理」按 IP、gRPC 端口与 16 位接入
   密钥添加，master 在业务调用时按需拨号、用完即关。
+- 节点发布包：GitHub [Releases](https://github.com/pkcn445/xuantong_worker/releases)（`xt-package/1`
+  标准安装包，按实现分开发布，例如 [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp)）。
 
 > 与主仓相同，本仓库只用于取得明确书面授权的资产与隔离实验环境。
 
@@ -34,7 +36,16 @@ listener/
 
 - 目录名用小写短横线（如 `my-tcp-listener`），必要时加作者/组织前缀（如 `acme-dns`）；
 - 每个实现必须有 README 与 `config.example.json`；
-- 需要独立 Go module 的实现把 `go.mod` 放在实现目录内，通过 `replace xuantong/sdk => …` 引用 SDK。
+- 需要独立 Go module 的实现把 `go.mod` 放在实现目录内，通过 `replace xuantong/sdk => …` 引用 SDK；
+- 约定的 SDK 放置位置是**仓库根的 `sdk/`**（如 `replace xuantong/sdk => ../../sdk`）。SDK 源码
+  **不随本仓库提交**（`.gitignore` 已忽略 `/sdk/`），构建前自行放置：解压平台交付包的 `SDK.zip`，
+  或从主仓复制 `xuantong/sdk`。
+
+## 已收录实现
+
+| 目录 | 协议 / 规范标识 | 说明 |
+|---|---|---|
+| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 1.7.1：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传中转、横向链路与载荷生成（按配置开关）；安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
 
 ## 开发一个 worker
 

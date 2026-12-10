@@ -1,0 +1,15 @@
+# 统一行尾：Windows 检出也不要把 shell 脚本 / systemd 单元换成 CRLF
+# （目标机是 Linux，/bin/sh 与 systemd 都不认 CRLF）。
+* text=auto
+*.sh          text eol=lf
+*.service     text eol=lf
+*.md          text eol=lf
+*.json        text eol=lf
+*.go          text eol=lf
+*.mod         text eol=lf
+*.sum         text eol=lf
+Makefile      text eol=lf
+VERSION       text eol=lf
+LICENSE       text eol=lf
+.gitignore    text eol=lf
+.gitattributes text eol=lf

@@ -1,0 +1,347 @@
+package main
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	pb "xuantong/sdk/proto"
+	"xuantong/sdk/workersdk"
+)
+
+// testBeaconSrc 返回后门源码树路径，供需要真实编译的集成用例使用。
+//
+// 源码树不随本仓库提交（beacon 依赖 SDK，SDK 也不随本仓库提交）：缺省找
+// ../beacon-tcp，可用 XT_BEACON_SRC 指向任意 checkout；不存在时跳过对应用例，
+// 让纯本地的解析/状态测试仍然可跑。
+func testBeaconSrc(t *testing.T) string {
+	t.Helper()
+	dir := strings.TrimSpace(os.Getenv("XT_BEACON_SRC"))
+	if dir == "" {
+		dir = filepath.Join("..", "beacon-tcp")
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		t.Skipf("后门源码树不在 %s（可用 XT_BEACON_SRC 指定），跳过编译集成用例", dir)
+	}
+	return dir
+}
+
+// TestBuilderMenuShape 校验：菜单五段齐全、版本正确、能通过 SDK 的自检；
+// 工具链不可用时**不整体失败**，而是全禁用 + 可读原因。
+func TestBuilderMenuShape(t *testing.T) {
+	dir := t.TempDir()
+	led := newLedger()
+	svc := &service{led: led, sdkConfigPath: filepath.Join(dir, "listener_sdk.json")}
+	impl := &lateralService{service: svc}
+
+	// 没配源码树：菜单应当「不可用 + 有原因」，而不是报错。
+	svc.builder = newPayloadBuilder(builderConfig{}, "00", "127.0.0.1:27901")
+	rsp, err := impl.GetBuilderMenu(context.Background(), &pb.BuilderMenuReq{Os: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatalf("取菜单失败：%v", err)
+	}
+	if !rsp.GetOk() {
+		t.Fatalf("取菜单应当成功（不可用也要返回菜单）：%+v", rsp)
+	}
+	menu := rsp.GetMenu()
+	if err := workersdk.ValidateBuilderMenu(menu); err != nil {
+		t.Fatalf("菜单不合规：%v", err)
+	}
+	if menu.GetAvailable() {
+		t.Fatal("没有源码树时菜单应当不可用")
+	}
+	if menu.GetTargetOs().GetDisabledReason() == "" {
+		t.Fatal("不可用时必须给出原因")
+	}
+
+	// 配了源码树（真实存在）：菜单应当可用。
+	svc.builder = newPayloadBuilder(builderConfig{BeaconSrc: testBeaconSrc(t)}, "00", "127.0.0.1:27901")
+	rsp, err = impl.GetBuilderMenu(context.Background(), &pb.BuilderMenuReq{Os: "linux", Arch: "amd64"})
+	if err != nil {
+		t.Fatalf("取菜单失败：%v", err)
+	}
+	menu = rsp.GetMenu()
+	if err := workersdk.ValidateBuilderMenu(menu); err != nil {
+		t.Fatalf("菜单不合规：%v", err)
+	}
+	if !menu.GetAvailable() {
+		t.Fatalf("菜单应当可用：%+v", menu)
+	}
+}
+
+// TestGeneratePayloadRejectsUnknownKeys 守护：payload / os / arch / 编译选项
+// 必须在菜单内，未知值一律拒绝且不产生产物。
+func TestGeneratePayloadRejectsUnknownKeys(t *testing.T) {
+	dir := t.TempDir()
+	led := newLedger()
+	svc := &service{led: led, sdkConfigPath: filepath.Join(dir, "listener_sdk.json")}
+	impl := &lateralService{service: svc}
+	svc.builder = newPayloadBuilder(builderConfig{BeaconSrc: "../beacon-tcp"}, "00", "127.0.0.1:27901")
+	ctx := context.Background()
+
+	base := func() *pb.GeneratePayloadReq {
+		return &pb.GeneratePayloadReq{
+			Payload:    payloadTrojan,
+			Os:         "linux",
+			Arch:       "amd64",
+			Fileworker: "file-1",
+			PushGrants: &pb.ArtifactPushGrants{
+				BeaconAddr:       "127.0.0.1:27001",
+				TrojanCredential: strings.Repeat("ab", 16),
+			},
+		}
+	}
+	// 未知的 payload。
+	req := base()
+	req.Payload = "no-such-payload"
+	rsp, err := impl.GeneratePayload(ctx, req)
+	if err != nil {
+		t.Fatalf("gRPC error 应当为 nil：%v", err)
+	}
+	if rsp.GetOk() {
+		t.Fatal("未知 payload 应当被拒绝")
+	}
+	// 未知的编译选项。
+	req = base()
+	req.CompileOptions = []string{"no-such-option"}
+	rsp, _ = impl.GeneratePayload(ctx, req)
+	if rsp.GetOk() {
+		t.Fatal("未知编译选项应当被拒绝")
+	}
+	// 缺推送凭据：不得回退到本地留存。
+	req = base()
+	req.PushGrants = nil
+	rsp, _ = impl.GeneratePayload(ctx, req)
+	if rsp.GetOk() {
+		t.Fatal("缺推送凭据应当被拒绝")
+	}
+	if rsp.GetObjectKey() != "" {
+		t.Fatal("被拒绝的生成不应当返回对象 key")
+	}
+}
+
+// TestCompileLeafInjectsLinkConfig 守护：叶子载荷里必须带上 per-link link_key
+// 与链路参数（编译期注入，载荷落到目标机后不依赖旁置配置）。
+func TestCompileLeafInjectsLinkConfig(t *testing.T) {
+	beaconDir := testBeaconSrc(t)
+	work := t.TempDir()
+	b := newPayloadBuilder(builderConfig{
+		BeaconSrc: beaconDir,
+		WorkDir:   work,
+	}, strings.Repeat("ab", 32), "127.0.0.1:27901")
+
+	linkID := testLinkID
+	linkKey := strings.Repeat("cd", 32)
+	leaf := &leafConfig{
+		PSK: strings.Repeat("ef", 32),
+		Lateral: leafLateralConfig{
+			Role:      "leaf",
+			LinkID:    linkID,
+			LinkKey:   linkKey,
+			Transport: "tcp",
+			Direction: "bind",
+			Address:   "127.0.0.1:45500",
+		},
+	}
+	built, err := b.compile(context.Background(), "linux", "amd64", nil, leaf)
+	if err != nil {
+		t.Fatalf("编译叶子失败：%v", err)
+	}
+	defer os.RemoveAll(built.dir)
+
+	if built.sizeBytes <= 0 || built.sha256 == "" {
+		t.Fatalf("编译产物元数据不对：%+v", built)
+	}
+	raw, err := os.ReadFile(built.path)
+	if err != nil {
+		t.Fatalf("读取编译产物失败：%v", err)
+	}
+	// 注入的配置（base64）应当在二进制里。
+	blob, _ := json.Marshal(leaf)
+	if !strings.Contains(string(raw), base64.StdEncoding.EncodeToString(blob)) {
+		t.Fatal("编译产物里没有注入的链路配置")
+	}
+}
+
+// TestCompileTrojanCarriesListenerAddr 守护：常规后门（trojan）的注入配置里
+// 必须带 listener_addr。
+//
+// 注入的配置**优先于**配置文件，缺了 listener_addr 的后门启动即退出（报
+// "listener_addr 不能为空"）——一个生成出来就跑不起来的载荷比生成失败更糟。
+func TestCompileTrojanCarriesListenerAddr(t *testing.T) {
+	beaconDir := testBeaconSrc(t)
+	b := newPayloadBuilder(builderConfig{
+		BeaconSrc: beaconDir,
+		WorkDir:   t.TempDir(),
+	}, strings.Repeat("ab", 32), "10.0.0.9:27901")
+
+	built, err := b.compile(context.Background(), "linux", "amd64", nil, &leafConfig{
+		PSK:          strings.Repeat("ef", 32),
+		ListenerAddr: "10.0.0.9:27901",
+	})
+	if err != nil {
+		t.Fatalf("编译失败：%v", err)
+	}
+	defer os.RemoveAll(built.dir)
+
+	raw, err := os.ReadFile(built.path)
+	if err != nil {
+		t.Fatalf("读取产物失败：%v", err)
+	}
+	blob, _ := json.Marshal(&leafConfig{PSK: strings.Repeat("ef", 32), ListenerAddr: "10.0.0.9:27901"})
+	encoded := base64.StdEncoding.EncodeToString(blob)
+	if !strings.Contains(string(raw), encoded) {
+		t.Fatal("编译产物里没有注入的配置")
+	}
+	// 反解回 JSON，确认形状与后门模块的 config 结构对得上。
+	var decoded map[string]any
+	if err := json.Unmarshal(mustDecodeBase64(t, encoded), &decoded); err != nil {
+		t.Fatalf("注入的配置不是合法 JSON：%v", err)
+	}
+	if decoded["listener_addr"] != "10.0.0.9:27901" {
+		t.Fatalf("注入配置缺少 listener_addr：%v", decoded)
+	}
+}
+
+// mustDecodeBase64 解 base64（测试辅助）。
+func mustDecodeBase64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatalf("base64 解码失败：%v", err)
+	}
+	return b
+}
+
+// TestGorootOfResolvesSymlink 守护 GOROOT 推导：工具链常被装成
+// <root>/bin/go 的软链（/usr/local/bin/go → /usr/local/go/bin/go），
+// 不解析软链会把 GOROOT 算错，编译时所有标准库都报 "not in GOROOT"。
+func TestGorootOfResolvesSymlink(t *testing.T) {
+	root := t.TempDir()
+	realBin := filepath.Join(root, "go", "bin")
+	if err := os.MkdirAll(realBin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realGo := filepath.Join(realBin, "go")
+	if err := os.WriteFile(realGo, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 直接路径：<root>/go/bin/go → <root>/go。
+	if got := gorootOf(realGo); got != filepath.Join(root, "go") {
+		t.Fatalf("GOROOT 推导不符：want=%q got=%q", filepath.Join(root, "go"), got)
+	}
+	// 软链路径：<root>/bin/go → <root>/go/bin/go 必须推导到 <root>/go，
+	// 而不是软链所在的 <root>。
+	linkDir := filepath.Join(root, "bin")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(linkDir, "go")
+	if err := os.Symlink(realGo, link); err != nil {
+		// Windows 上创建符号链接需要特权；这是平台能力限制，不是产品缺陷。
+		t.Skipf("当前环境不支持创建符号链接，跳过软链用例：%v", err)
+	}
+	if got := gorootOf(link); got != filepath.Join(root, "go") {
+		t.Fatalf("软链的 GOROOT 推导未解析符号链接：want=%q got=%q",
+			filepath.Join(root, "go"), got)
+	}
+}
+
+// TestBuildStagerPayloadCompilesWindows 校验 payload 下载服务的载荷真的能编出来：
+// windows/amd64 PE，且产物元数据（文件名 / 大小 / sha256）自洽。
+func TestBuildStagerPayloadCompilesWindows(t *testing.T) {
+	b := newPayloadBuilder(
+		builderConfig{BeaconSrc: testBeaconSrc(t)},
+		strings.Repeat("ab", 32),
+		"203.0.113.10:27010",
+	)
+	payload, err := b.buildStagerPayload(context.Background())
+	if err != nil {
+		t.Fatalf("编译下载服务载荷失败：%v", err)
+	}
+	if len(payload.data) < 1024 || payload.data[0] != 'M' || payload.data[1] != 'Z' {
+		t.Fatalf("产物不是 PE：len=%d", len(payload.data))
+	}
+	if payload.filename != "xt-beacon-windows-amd64.exe" {
+		t.Fatalf("产物文件名不符：%q", payload.filename)
+	}
+	if payload.sizeBytes != int64(len(payload.data)) || payload.sha256 == "" {
+		t.Fatalf("产物元数据不自洽：%+v", payload)
+	}
+}
+
+// TestBuildStagerPayloadRequiresListenerAddr 校验没有回连地址时明确报错
+// （载荷编出来也连不上，不如在编译前就说清楚）。
+func TestBuildStagerPayloadRequiresListenerAddr(t *testing.T) {
+	b := newPayloadBuilder(builderConfig{BeaconSrc: testBeaconSrc(t)}, "00", "")
+	if _, err := b.buildStagerPayload(context.Background()); err == nil ||
+		!strings.Contains(err.Error(), "public_addr") {
+		t.Fatalf("缺少回连地址时应当报错：%v", err)
+	}
+}
+
+// TestCompileEnvFillsMissingSystemdDirs 守护 systemd 缺省环境下的编译：
+// 服务单元不透传 HOME / XDG_CACHE_HOME，Go 工具链会因找不到 build cache 直接
+// 失败（实机踩到）。compileEnv 必须给 GOCACHE / GOPATH / HOME 补上工作目录内
+// 的可写路径。
+func TestCompileEnvFillsMissingSystemdDirs(t *testing.T) {
+	work := t.TempDir()
+	b := newPayloadBuilder(builderConfig{BeaconSrc: "../beacon-tcp", WorkDir: work}, "00", "")
+	t.Setenv("GOCACHE", "")
+	t.Setenv("GOPATH", "")
+	t.Setenv("HOME", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	env := b.compileEnv()
+	if got, want := envLast(env, "GOCACHE"), filepath.Join(work, "gocache"); got != want {
+		t.Fatalf("GOCACHE 未补到工作目录：want=%q got=%q", want, got)
+	}
+	if got, want := envLast(env, "GOPATH"), filepath.Join(work, "gopath"); got != want {
+		t.Fatalf("GOPATH 未补到工作目录：want=%q got=%q", want, got)
+	}
+	if got, want := envLast(env, "HOME"), filepath.Join(work, "home"); got != want {
+		t.Fatalf("HOME 未补到工作目录：want=%q got=%q", want, got)
+	}
+	if got := envLast(env, "XDG_CACHE_HOME"); !strings.HasPrefix(got, filepath.Join(work, "home")) {
+		t.Fatalf("XDG_CACHE_HOME 未补到工作目录：%q", got)
+	}
+}
+
+// TestCompileEnvKeepsExplicitDirs 校验显式配置不被覆盖。
+func TestCompileEnvKeepsExplicitDirs(t *testing.T) {
+	b := newPayloadBuilder(builderConfig{BeaconSrc: "../beacon-tcp", WorkDir: t.TempDir()}, "00", "")
+	t.Setenv("GOCACHE", "/custom/cache")
+	t.Setenv("GOPATH", "/custom/gopath")
+	t.Setenv("HOME", "/custom/home")
+	t.Setenv("XDG_CACHE_HOME", "")
+
+	env := b.compileEnv()
+	if got := envLast(env, "GOCACHE"); got != "/custom/cache" {
+		t.Fatalf("显式 GOCACHE 被覆盖：%q", got)
+	}
+	if got := envLast(env, "GOPATH"); got != "/custom/gopath" {
+		t.Fatalf("显式 GOPATH 被覆盖：%q", got)
+	}
+	if got := envLast(env, "HOME"); got != "/custom/home" {
+		t.Fatalf("显式 HOME 被覆盖：%q", got)
+	}
+	if got := envLast(env, "XDG_CACHE_HOME"); got != "" {
+		t.Fatalf("HOME 已存在时不应再补 XDG_CACHE_HOME：%q", got)
+	}
+}
+
+// envLast 返回环境变量切片里某个键最后一次出现的值（exec 以最后一次为准）。
+func envLast(env []string, key string) string {
+	prefix := key + "="
+	value := ""
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			value = strings.TrimPrefix(kv, prefix)
+		}
+	}
+	return value
+}

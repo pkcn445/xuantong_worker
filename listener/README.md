@@ -49,7 +49,10 @@ listener/
 
 | 目录 | 协议 / 规范标识 | 说明 |
 |---|---|---|
-| — | — | 待收录 |
+| [`tcp-listener/`](tcp-listener/) | `tcp/v1`（XTLP/1 over TCP，AES-256-GCM） | 生产取向 TCP 监听器：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传中转、横向链路与载荷生成（按配置开关）。标准安装包见 [release `listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases) |
+
+> 收录实现的 SDK 源码**不随本仓库提交**：各实现目录的 `go.mod` 通过 `replace xuantong/sdk => ../../sdk`
+> 引用放在仓库根的 `sdk/`（不提交，见根 README「开发一个 worker」）。
 
 ## 自检
 

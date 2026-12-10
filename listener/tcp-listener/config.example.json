@@ -1,0 +1,10 @@
+{
+  "name": "tcp-listener",
+  "rpc_listen": "127.0.0.1:7970",
+  "rpc_addr": "",
+  "public_addr": "",
+  "listen": "0.0.0.0:27901",
+  "keys": {
+    "access_key": ""
+  }
+}

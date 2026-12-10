@@ -1,6 +1,8 @@
 # 节点运行时产物（含接入密钥与会话数据，绝不入库）
 key.txt
 config.json
+tcp.json
+deploy-result.json
 *_sdk.json
 *.db
 *.db-shm
@@ -15,6 +17,11 @@ dist/
 bin/
 *.exe
 *.test
+*.tar.gz
+*.zip
+
+# 本地 SDK（按 xuantong_worker/README 放置，不提交；构建时由各 worker 的 replace 引用）
+/sdk/
 
 # 本地环境覆盖
 .env
