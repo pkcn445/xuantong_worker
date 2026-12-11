@@ -8,7 +8,7 @@
 master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901（XTLP/1，AES-256-GCM）──▶ 后门
 ```
 
-- 当前版本：**1.7.1**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
+- 当前版本：**1.8.0**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
 - 安装包：`xt-package/1` 标准包，发布在 [`listener_tcp` release](https://github.com/pkcn445/xuantong_worker/releases)；安装说明见 [`packaging/README-package.md`](packaging/README-package.md)
 
 ## 0. 与 SDK 的关系（重要）
@@ -34,6 +34,7 @@ vendor 混进节点实现）：
     README.md              # 本文件（协议、构建、能力、配置、限制）
     VERSION CHANGELOG.md   # 节点版本与变更记录
     main.go  service.go …  # 节点实现（package main）
+    shellcode.go           # Windows x64 注入载荷（PE 映像 hex，供 0xB4/0xA3）
     *_test.go              # 单元 / 协议 / 集成测试
     go.mod  go.sum         # 独立 Go module（xuantong/tcplistener）
     config.example.json    # 节点配置（config.json）无密钥模板
@@ -42,6 +43,10 @@ vendor 混进节点实现）：
       package.sh  install.sh  install-systemd.sh
       config.template.json  xt-listener.service  README-package.md
   ```
+
+  注入/克隆载荷是**编译产物（windows/amd64 PE 映像）的 hex 文本**：后门取件后
+  校 sha256、解码，并按 PE 反射加载注入目标进程（不落盘、不依赖外部 shellcode
+  工具链）。本节点不携带第三方 donut/PE 解析代码，只依赖 SDK 与标准库。
 
 ## 1. 构建
 
@@ -133,13 +138,13 @@ cat /opt/xuantong/tcp-listener/key.txt
 添加后点「探活」，台账里应看到：
 
 - `kind=listener`、`spec=tcp/v1`、`features=["console_v1","host_command_v1"]`；
-- 能力清单 20 个操作（见 §5）；
+- 能力清单 29 个操作（见 §5）；
 - `meta_json.extra` 里 `transport=tcp` / `proto=xtlp/1` / `port=<数据面端口>`。
 
 启用横向链路后（`tcp.json` 的 `lateral.enabled=true`）另外多出：
 
 - `features=["console_v1","host_command_v1","lateral_v1","builder_v1"]`；
-- 能力清单 27 个操作（新增 `host.lateral.list/create/start/close/remove` 与
+- 能力清单 36 个操作（新增 `host.lateral.list/create/start/close/remove` 与
   `implant.menu` / `implant.generate`）；
 - `meta_json.extra.lateral.protocol=xt-lateral/v1`、`relay=<中继端口>`、`route=<随机路由>`。
 
@@ -155,10 +160,54 @@ cat /opt/xuantong/tcp-listener/key.txt
 | `plugin.load` | ✅（含后门执行） | 监听器对 0xA8 完全透明、凭据段脱敏；配套后门负责取件与 bof/pe/elf/exe 执行 |
 | 文件投递 / 回传（0xA5 / 0xA6） | ✅（含后门执行） | 节点只做不透明中转；后门走拉取落地 / 推送回传（需 file 节点路由配置） |
 | 横向链路（4 个可选方法） | ✅（按配置开关） | `tcp.json` 的 `lateral.enabled=true` 时启用；未启用时回 `UNIMPLEMENTED`、不声明能力（fail-closed）。见 §6 |
-| Builder / 载荷生成 | ✅（按配置开关） | 与横向链路同一个开关；需要 Go 工具链与 beacon 源码树，缺任一项时菜单返回 `available=false` + 可读原因 |
+| Builder / 载荷生成 | ✅（按配置开关） | 与横向链路同一个开关；需要 Go 工具链与 beacon 源码树，缺任一项时菜单返回 `available=false` + 可读原因。载荷菜单含 `trojan`、`lateral_leaf` 与 **`windows_shellcode`**（注入/克隆载荷，见 §5.1） |
 | 插件治理（0xAB） | ✅（含后门执行） | 后门维护运行中插件登记表并响应 `list` / `kill\|<编号>`；后门声明 `plugin_ctl_v1` 后节点才放行 |
 | 超级终端（0xB3 / `dp_key_v1`） | ✅（含后门执行） | 监听器对 0xB3 只是不透明中转；后门声明 `dp_key_v1` 并直连 pty 节点的终端 WebSocket（字节流不经本节点/master） |
-| 注入 / 克隆 / 终止进程 / 端口转发 / 文件删除 / 压缩 / 改名 / 建目录 | ❌ | 通道不提供，能力清单**不声明**（fail-closed） |
+| 终止进程（0xAA / `host.proc.kill`） | ✅（含后门执行） | 后门声明 `proc_kill_v1` 后 master 才下发；后门自身 PID / 系统 PID 双端护栏 |
+| 注入 Shellcode（0xB4 / `host.inject`） | ✅（含后门执行） | 需 Windows x64 主机 + 后门 `proc_inject_v1` + 所选 file 节点；master 现场调 `GeneratePayload(windows_shellcode)` 生成载荷并推 file 节点，再下发五段任务（见 §5.1） |
+| 进程克隆（0xA3 / `host.clone`） | ✅（含后门执行） | 同上，另需后门 `proc_clone_v1`；以模板进程映像克隆新进程并注入载荷 |
+| 端口转发（0xB5 / `proxy.forward.create`） | ✅（含后门/代理节点协作） | 转发由代理节点（`proxy/v1`）承载，本节点只把 master 拼好的 0xB5 六段原样中转；后门声明 `proxy_stream_key_v1`（socks5 另需 `proxy_socks_v1`）后 master 才下发 |
+| 文件治理（0xA7 / 0xA9 / 0xB0 / 0xB1） | ✅（含后门执行） | 删除 / 压缩 / 改名 / 建目录，节点只做不透明中转；`host.file.delete` 等操作在 master 侧按危险操作审批 |
+| 直接执行程序（0xB2 / `host.exec`） | ✅（含后门执行） | master「执行程序」入口；节点只做不透明中转 |
+
+### 5.1 主机治理操作（注入 / 克隆 / 终止进程 / 端口转发 / 文件删除）
+
+这几条能力由 **master 编排 + 后门执行**，节点侧只做两件事：声明能力清单、
+把 master 拼好的任务内容原样入队（凭据段在任务摘要里脱敏）。因此本节点不需要
+直接调用 file / proxy 节点的 RPC，也不需要持有它们的接入密钥——「通过 master
+使用其他 worker」的边界是：**master 负责跨节点编排，节点负责本通道的中转**。
+
+| 操作 | master 侧编排 | 本节点侧 | 后门侧 |
+|---|---|---|---|
+| 终止进程 `host.proc.kill` | 校验主机在线 + `proc_kill_v1` + PID 不在保护名单 → 下发 0xAA | 入队（内容=PID） | 终止目标 PID，回执 |
+| 注入 `host.inject` | 校验 Windows x64 + `proc_inject_v1` + file 节点 → 铸发推送凭据并在**本节点** `GeneratePayload(windows_shellcode)` → 确认产物 → 铸发 PULL 凭据 → 下发 0xB4 五段 | 编译 windows/amd64 后门 → 整份 PE 转 hex 文本 + 推送（产物落 file 节点）；入队 0xB4（凭据段脱敏） | 按 HTTP 拉取路由取回 hex → sha256 校验 → 解码 → PE 反射加载（重定位/导入表修复 + 入口线程）注入 |
+| 进程克隆 `host.clone` | 同上（`proc_clone_v1`，下发 0xA3） | 同上 | 取模板进程完整映像路径 → 创建同名新进程 → 注入同一份载荷 |
+| 端口转发 `proxy.forward.create` | 在代理节点 `CreateForward` → 拿到控制 WS 地址与 16 位 key → 下发 0xB5 六段 | 入队（第 2 段转发 key 脱敏） | 出站连代理节点控制 WS → 收到 open 帧后为目标拨号并开数据 WS 双向转发（字节流不经本节点/master） |
+| 文件删除 `host.file.delete` | 危险操作审批 → 下发 0xA7 | 入队（内容=路径） | 删除目标文件 |
+
+`windows_shellcode` 的产物语义（与平台内置监听器一致）：
+
+- 载荷 = 编译 `beacon_src` 得到的 windows/amd64 可执行文件，整份 PE 映像以
+  **hex 文本**推给文件节点（sha256 / size 都按 hex 文本算）；后门取件后按 PE
+  **反射加载**注入（`VirtualAllocEx` + 基址重定位 + 导入表修复 + 入口线程），
+  Windows 7（含 RTM）可用；
+- 同一份字节推**两处**：后门产物分区（trojan 凭据，登记溯源元数据，回填
+  `object_key`）与常驻/中转分区（shellcode 凭据，回填 `shellcode_object_key`）；
+  master 的注入编排用后者做存在性校验与 PULL 凭据铸发；
+- 编译配置经 `-overlay` 注入（不走 argv）：回连地址、PSK、以及**本次构建独立
+  的随机 `beacon_id`**——注入/克隆出来的实例必须能作为独立主机上线，与在跑的
+  后门同 id 时台账不会新增主机；
+- 载荷只驻留内存/文件节点，不在节点本地留存；错误信息不含凭据、路由与 PSK。
+
+依赖与门控（fail-closed）：
+
+- 注入/克隆需要主机为 **Windows x64**、后门声明 `proc_inject_v1` / `proc_clone_v1`，
+  且操作员在 master 选择一个可用的文件管理节点；任一项不满足 master 会在下发前拒绝；
+- 端口转发需要代理节点声明的模式能力与后门 caps（`proxy_stream_key_v1`，
+  `mode=socks5` 另需 `proxy_socks_v1`；`transport=lateral` 还要主机是内网叶子
+  且后门 `proxy_relay_v1`，本 TCP 后门当前只实现 `direct`）；
+- 文件删除/压缩/改名/建目录无主机 caps 门控，但 `host.file.delete` 在 master 侧
+  属于危险操作（MCP 调用需人工审批）。
 
 ## 6. payload 下载服务（控制台命令，CS Scripted Web Delivery 风格）
 
@@ -307,6 +356,18 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
    未开放。
 10. **载荷编译需要目标机具备工具链与源码树**：本安装包默认不带 SDK 源码与 Go 工具链，
     需要在 `tcp.json` 的 `lateral.builder` 里指向现场准备好的路径（见安装说明 §8）。
+11. **注入 / 克隆载荷依赖后门源码树 + Windows 工具链**：`windows_shellcode` 由本节点
+    现场编译 `beacon_src` 并把整份 PE 转成 hex 文本；`lateral.builder.go_bin`（或
+    `target_go_bin`）不可用时注入/克隆在 master 侧会拿到可读的生成失败原因。
+    产物比常规载荷大（Go 后门 6 MB → hex 文本约 12 MB），取件与注入在目标机上需要
+    数秒；后门侧反射加载要求目标为 64 位进程（0xB4/0xA3 是 Windows x64 能力）。
+    旧版后门若不支持 PE 反射加载，节点仍会按任务协议下发，失败原因由后门如实回报。
+12. **端口转发 `transport=lateral` 本节点通道未开放**：0xB5 的 `lateral` 传输要求
+    后门把控制/数据 WS 经横向链路 `OPEN(connect)` 承载，本配套后门只实现 `direct`；
+    master 只在主机是内网叶子且后门声明 `proxy_relay_v1` 时才会下发该组合，因此
+    普通直连主机不受影响。
+13. **0xB5 只回执一次受理结果**：长驻转发在后台维护，后续「转发已建立 / 已关闭」
+    只写节点日志；转发状态以代理节点的转发列表为准（`proxy.forward.list`）。
 
 ## 11. 配套后门
 
@@ -325,6 +386,21 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 
 后门靠 `beacon.json` 的 `lateral.role` 决定横向角色（`parent` / `leaf`，不配就是直连后门）；
 叶子载荷通常不用手写配置：节点编译时把 `link_id` / `link_key` / 传输与方向注进二进制。
+
+> 1.8.0 起，`host.inject` / `host.clone` / `host.proc.kill` / `proxy.forward.create`
+> 与文件治理操作需要**对应版本的后门**如实声明下列 caps（master 按主机 caps
+> fail-closed 门控；旧后门不会被下发，但操作入口会显示不可用）：
+>
+> | caps | 对应任务 | 平台 |
+> |---|---|---|
+> | `proc_kill_v1` | 0xAA 终止进程 | Windows / Linux |
+> | `proc_inject_v1` | 0xB4 注入 Shellcode | 仅 Windows x64 |
+> | `proc_clone_v1` | 0xA3 进程克隆 | 仅 Windows x64 |
+> | `proxy_stream_key_v1` | 0xB5 端口转发（per-stream 密钥） | Windows / Linux |
+> | `proxy_socks_v1` | 0xB5 `mode=socks5` 动态目标 | Windows / Linux |
+>
+> 注入/克隆载荷由本节点 `GeneratePayload(payload=windows_shellcode)` 现场生成，
+> 后门侧按五段内容用 HTTP 拉取路由取回 hex、校验 sha256 后解码注入。
 
 ## 12. 自检
 

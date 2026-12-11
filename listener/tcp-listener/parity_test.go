@@ -172,6 +172,50 @@ func TestParityTaskParsers(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("0xB5", func(t *testing.T) {
+		for _, content := range []string{
+			"ws://h/ctl|0123456789abcdef|10.0.0.5:445|fwd-1|port|direct",
+			"ws://h/ctl|0123456789abcdef|-|fwd-2|socks5|lateral",
+			"ws://h/ctl|0123456789abcdef|10.0.0.5:445|fwd-3",
+			"ws://h/ctl|0123456789abcdef|t|fwd-4||lateral",
+			"ws://h/ctl|key|t|id|bogus|direct",
+			"bad|content",
+		} {
+			ours, oerr := tcpproto.ParseForward(content)
+			theirs, terr := beaconsdk.ParseForward(content)
+			assertSameErr(t, oerr, terr)
+			if oerr != nil {
+				continue
+			}
+			if ours.ControlWS != theirs.ControlWS || ours.ForwardKey != theirs.ForwardKey ||
+				ours.Target != theirs.Target || ours.ForwardID != theirs.ForwardID ||
+				ours.Mode != theirs.Mode || ours.Transport != theirs.Transport {
+				t.Fatalf("0xB5 解析漂移（%q）：\nours  =%+v\ntheirs=%+v", content, ours, theirs)
+			}
+		}
+		for _, frame := range []string{
+			"open|tok1|0123456789abcdef0123456789abcdef",
+			"open|tok2|0123456789abcdef0123456789abcdef|3",
+			"open|tok3|0123456789abcdef0123456789abcdef|10.0.0.9:3389",
+			"open|tok4|0123456789abcdef0123456789abcdef|10.0.0.9:3389|3",
+			"open|",
+			"nope",
+		} {
+			for _, mode := range []string{tcpproto.ForwardModePort, tcpproto.ForwardModeSOCKS5} {
+				ours, oerr := tcpproto.ParseForwardOpen(frame, mode)
+				theirs, terr := beaconsdk.ParseForwardOpen(frame, mode)
+				assertSameErr(t, oerr, terr)
+				if oerr != nil {
+					continue
+				}
+				if ours.Token != theirs.Token || ours.StreamKey != theirs.StreamKey ||
+					ours.Target != theirs.Target || ours.CipherVer != theirs.CipherVer {
+					t.Fatalf("0xB5 open 帧解析漂移（%q/%s）：%+v vs %+v", frame, mode, ours, theirs)
+				}
+			}
+		}
+	})
 }
 
 // TestParityHostInfoJSON 校主机信息 JSON 字段与 beaconsdk.HostInfo 完全同形：

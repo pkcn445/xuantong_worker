@@ -3,8 +3,63 @@
 本文件记录本节点对外版本的变化。RPC 契约版本见 SDK 的 `xt-worker-contract/v1`
 （未变）；本节点自声明的协议标识是 `tcp/v1`，线协议版本见 `tcpproto`。
 
-## [Unreleased] — 收录进 xuantong_worker 仓库时的配套改动
+## [1.8.0]
 
+### Added
+
+- **主机治理操作打通（注入 / 克隆 / 终止进程 / 端口转发 / 文件治理）**：能力清单
+  由基础 20 个操作扩到 **29 个**（启用横向链路后 36 个），不再把这些能力对 master
+  隐藏。新增声明：`host.detail`、`host.exec`、`host.file.delete`、`host.file.zip`、
+  `host.file.rename`、`host.dir.create`、`host.proc.kill`、`host.inject`、
+  `host.clone`、`proxy.forward.create`。所有操作仍是「节点只中转、后门执行」的
+  同一条不透明通道；master 按主机 caps 与平台 fail-closed 门控，未实现对应 caps
+  的旧后门不会被下发。
+  - **注入（0xB4 / `proc_inject_v1`）与克隆（0xA3 / `proc_clone_v1`）**：
+    新增 `windows_shellcode` 载荷类型。master 的注入编排按该菜单键调用
+    `GeneratePayload`，节点现场编译 `beacon_src`（windows/amd64）→ 把**整份 PE
+    映像**转成 hex 文本 → 同时推送后门产物分区（trojan 凭据）与常驻/中转分区
+    （shellcode 凭据），回填 `object_key` / `shellcode_object_key` / `sha256` /
+    `size_bytes`；编译配置经 `-overlay` 注入回连地址、PSK 与**本次构建独立的
+    随机 `beacon_id`**（注入实例因此作为独立主机上线）。后门侧按 PE **反射加载**
+    注入（`VirtualAllocEx` + 基址重定位 + 导入表修复 + 入口线程），**Windows 7
+    （含 RTM）实测可用**；旧版 donut shellcode 格式后门仍走兼容路径。
+  - **终止进程（0xAA / `proc_kill_v1`）**：`host.proc.kill` 声明；任务内容为 PID，
+    凭据段无需处理，任务摘要走既有脱敏路径。
+  - **端口转发（0xB5 / `proxy_stream_key_v1`）**：`proxy.forward.create` 声明。
+    转发由代理节点（proxy 类 worker）承载，本节点把 master 拼好的六段内容原样
+    入队；第 2 段转发 key 在任务摘要里显示为 `***`。
+  - **文件治理（0xA7 / 0xA9 / 0xB0 / 0xB1）**：`host.file.delete` /
+    `host.file.zip` / `host.file.rename` / `host.dir.create` 声明。
+  - **直接执行（0xB2）**：`host.exec` 声明（HostExec 的 `execute` 指令与
+    master「执行程序」入口共用 0xB2）。
+- **零第三方依赖的注入载荷生成**：节点侧只做「编译 + PE 转 hex」，不引外部
+  shellcode 工具链；反射加载在后门侧实现（见配套后门的 `reflectload_windows.go`），
+  与 donut 的 RunPE（NtCreateSection + PAGE_EXECUTE_WRITECOPY）相比不依赖镜像节
+  映射技巧，Windows 7 上可用。
+- **回归测试**：
+  - `builder_test.go`：新增 `windows_shellcode` 菜单口径（仅 windows/amd64 可用）、
+    生成前置校验（目标平台/常驻凭据/回连地址）与真实「编译 → PE → hex」用例；
+  - `capability_test.go`：新能力清单逐项断言（已实现必须声明、未实现必须不声明）；
+  - `parity_test.go`：新增 0xB5 任务内容与 open 帧解析与 SDK `beaconsdk` 的逐字段
+    一致性用例。
+
+### Changed
+
+- `tcpproto` 补齐 0xB5 协议层（`Forward` / `ForwardOpen` / `ParseForward` /
+  `ParseForwardOpen` 与模式/传输常量），供 go 1.20 的配套后门使用（与 SDK
+  `beaconsdk` 逐字段同形，parity 测试守护）。
+- `GetBuilderMenu` 的载荷段新增 `windows_shellcode` 选项：非 windows/amd64 目标
+  置灰并给出原因（fail-closed），不再出现「菜单里没有、master 却会请求」的错配。
+- 配套后门需同步升级（另仓交付）：新增 0xAA / 0xA3 / 0xB4 / 0xB5 执行与对应 caps
+  （`proc_kill_v1` / `proc_inject_v1` / `proc_clone_v1` / `proxy_stream_key_v1` /
+  `proxy_socks_v1`）。旧后门不会被下发这些任务，但操作入口会显示不可用。
+
+### 校验
+
+- `gofmt -l .` 无输出；`go vet ./...`、`go test ./...` 全绿（含真实 windows 载荷编译 +
+  PE→hex 生成用例）；部署后 `workercheck -kind listener` 仍为 L3。
+
+## [Unreleased] — 收录进 xuantong_worker 仓库时的配套改动
 节点对外版本不变（仍为 1.7.1）；以下是不改变协议与能力的工程改动：
 
 ### Fixed

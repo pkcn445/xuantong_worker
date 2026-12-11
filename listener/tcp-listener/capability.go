@@ -17,7 +17,9 @@ const protocolID = "tcp/v1"
 // 已实现：Service 的九个必需方法（列表/详情/命令/目录/进程/任务日志/备注/移除/
 // 回连地址）+ HostCommandProvider（host.command、host.command.help）+
 // ConsoleProvider（worker.console.exec）+ 0xA8 不透明中转（plugin.load）+
-// 0xA5/0xA6 文件投递与回传 + 0xAB 插件治理中转。
+// 0xA5/0xA6 文件投递与回传 + 0xAB 插件治理中转 + 文件治理（0xA7 删除 /
+// 0xA9 压缩 / 0xB0 改名 / 0xB1 建目录）+ 0xB2 直接执行（host.exec）+
+// 进程治理（0xAA 终止 / 0xB4 注入 / 0xA3 克隆）+ 代理端口转发（0xB5）。
 //
 // 关于 host.file.upload / host.file.download：这两个操作由**后门**实现
 // （0xA5 拉取落地、0xA6 推送回传），节点侧只负责把任务原样下发——与
@@ -29,14 +31,27 @@ const protocolID = "tcp/v1"
 // 后门声明 plugin_ctl_v1 后才有）。master 下发前按主机 caps 门控，未声明
 // plugin_ctl_v1 的主机不会被下发，因此这里声明是安全的。
 //
+// 关于文件治理（host.file.delete / host.file.zip / host.file.rename /
+// host.dir.create）与 host.exec：同样由后门执行（0xA7/0xA9/0xB0/0xB1/0xB2），
+// 节点只做不透明中转；host.file.delete 在 master 侧另有危险操作审批。
+//
+// 关于进程治理（host.proc.kill / host.inject / host.clone）：后门侧实现
+// 0xAA / 0xB4 / 0xA3 并如实声明 proc_kill_v1 / proc_inject_v1 / proc_clone_v1；
+// master 按主机 caps 与平台（仅 Windows x64 注入/克隆）fail-closed 门控，
+// 未声明对应 caps 的主机不会被下发，因此这里声明是安全的。
+//
+// 关于端口转发（proxy.forward.create）：转发由**代理节点**承载（proxy/v1），
+// 本节点只把 master 拼好的 0xB5 六段任务原样中转给后门；后门声明
+// proxy_stream_key_v1（+ mode=socks5 时的 proxy_socks_v1）后 master 才会
+// 下发。声明这条操作让 master 的代理编排面知道本节点通道能承载 0xB5。
+//
 // 关于超级终端（0xB3 / dp_key_v1）：终端会话的承载者是 pty 节点，本节点只把
 // 0xB3 原样中转给后门；后门声明 dp_key_v1 并直连 pty_worker 的终端 WebSocket
 // （字节流不经本节点）。`host.terminal.*` 操作属于 pty 节点类型，本节点**不声明**
 // ——声明了会让 master 把终端入口挂到错误的节点类型上。
 //
-// 未实现：注入、克隆、终止进程、端口转发、文件删除/压缩/改名/
-// 建目录（后门未实现 0xA7/0xA9/0xB0/0xB1 之外的治理面），
-// 本节点不声明这些。
+// 未实现：一键横向投递（0xB8 / host.lateral.exec）——后门未实现 0xB8 的自动
+// 投递链路，本节点不声明。
 var baseOps = []string{
 	"host.list",
 	"host.detail",
@@ -52,11 +67,20 @@ var baseOps = []string{
 	"worker.server.set",
 	"host.command",
 	"host.command.help",
+	"host.exec",
 	"plugin.load",
 	"host.file.upload",
 	"host.file.download",
+	"host.file.delete",
+	"host.file.zip",
+	"host.file.rename",
+	"host.dir.create",
 	"host.plugin.list",
 	"host.plugin.kill",
+	"host.proc.kill",
+	"host.inject",
+	"host.clone",
+	"proxy.forward.create",
 	"worker.console.exec",
 }
 

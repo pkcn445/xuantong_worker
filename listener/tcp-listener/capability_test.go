@@ -41,13 +41,10 @@ func TestCapabilityManifest(t *testing.T) {
 	// 0xA8 一样只做不透明中转，后门侧已实现（见 beacon-tcp/deliver.go），
 	// master 下发前会逐项校验主机 caps 与 file_node 路由。
 	forbidden := []string{
-		"host.inject", "host.clone", "host.proc.kill", "proxy.forward.create",
 		"implant.menu", "implant.generate",
-		"host.file.delete",
 		"host.terminal.open", "host.terminal.relay.open",
 		"host.lateral.list", "host.lateral.create", "host.lateral.exec",
-		"host.exit", "host.settime", "host.exec", "host.file.zip",
-		"host.dir.create", "host.file.rename",
+		"host.exit", "host.settime",
 	}
 	for _, id := range forbidden {
 		if got[id] {
@@ -64,6 +61,24 @@ func TestCapabilityManifest(t *testing.T) {
 	// 插件治理：后门声明 plugin_ctl_v1 后 0xAB 可用，master 按主机 caps 门控。
 	if !got["host.plugin.list"] || !got["host.plugin.kill"] {
 		t.Fatal("0xAB 插件治理已实现，必须声明 host.plugin.list / host.plugin.kill")
+	}
+	// 文件治理与直接执行：后门侧 0xA7 / 0xA9 / 0xB0 / 0xB1 / 0xB2 已实现，
+	// 节点只做不透明中转；漏声明会让 master 的对应入口消失。
+	for _, id := range []string{"host.file.delete", "host.file.zip", "host.file.rename", "host.dir.create", "host.exec"} {
+		if !got[id] {
+			t.Fatalf("后门已实现 %s，节点必须声明", id)
+		}
+	}
+	// 进程治理：0xAA / 0xB4 / 0xA3 由后门实现，master 按主机 caps 门控。
+	for _, id := range []string{"host.proc.kill", "host.inject", "host.clone"} {
+		if !got[id] {
+			t.Fatalf("后门已实现 %s，节点必须声明", id)
+		}
+	}
+	// 端口转发：0xB5 由代理节点 + 后门协作承载，本节点只中转；声明它让 master
+	// 的代理编排面知道本通道能承载 0xB5。
+	if !got["proxy.forward.create"] {
+		t.Fatal("0xB5 端口转发通道已打通，必须声明 proxy.forward.create")
 	}
 }
 
