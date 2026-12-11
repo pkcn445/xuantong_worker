@@ -126,10 +126,16 @@ func main() {
 		}
 	}
 
-	features := []string{workersdk.FeatureConsoleV1, workersdk.FeatureHostCommandV1}
+	features := []string{
+		workersdk.FeatureConsoleV1,
+		workersdk.FeatureHostCommandV1,
+		// Builder 常驻实现（载荷生成与横向链路开关解耦）：注入/克隆与
+		// payload 生成不依赖 lateral_v1；工具链/源码树缺失时菜单返回
+		// available=false + 原因，不阻断节点启动。
+		workersdk.FeatureBuilderV1,
+	}
 	if lateralOK {
-		// lateral_v1 蕴含 builder_v1：SDK 启动期会校验 Builder 是否实现。
-		features = append(features, workersdk.FeatureLateralV1, workersdk.FeatureBuilderV1)
+		features = append(features, workersdk.FeatureLateralV1)
 	}
 
 	opts := listenerworker.Options{
@@ -159,8 +165,8 @@ func main() {
 		}
 	}
 
-	// 横向能力按配置开关暴露：启用时用扩展类型（多实现 LateralProvider 与
-	// Builder 两个可选接口），未启用时用基础类型——那两个 RPC 回 UNIMPLEMENTED，
+	// 横向能力按配置开关暴露：启用时用扩展类型（多实现 LateralProvider；
+	// Builder 在基础类型上始终实现）。未启用时横向方法回 UNIMPLEMENTED，
 	// master 侧按「节点未升级」降级，不给操作员一个必然失败的入口。
 	var impl listenerworker.Service = svc
 	if lateralOK {

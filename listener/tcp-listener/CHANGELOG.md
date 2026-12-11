@@ -3,6 +3,44 @@
 本文件记录本节点对外版本的变化。RPC 契约版本见 SDK 的 `xt-worker-contract/v1`
 （未变）；本节点自声明的协议标识是 `tcp/v1`，线协议版本见 `tcpproto`。
 
+## [1.8.1]
+
+### Added
+
+- **配套后门源码与线协议模块随本实现目录收录**，不再与监听器实现分离：
+  - `beacons/beacon-tcp/`：配套后门（go 1.20，Windows 7 可用），含构建配置模板
+    `config_default.go`、0xAA/0xA3/0xB4/0xB5 执行与反射 PE 加载器；
+  - `beacons/tcpproto/`：XTLP/1 线协议模块（`xuantong/tcpproto`），监听器与后门
+    共用；`go.mod` 通过 `replace xuantong/tcpproto => ./beacons/tcpproto`
+    （监听器）/ `../tcpproto`（后门）引用，**不再依赖 SDK 交付包里的副本**。
+- **`xt-package/1` 安装包内置 `beacons/`**：第三方部署后无需再单独放置 SDK
+  示例与 tcpproto 源码；安装器把 `lateral.builder.beacon_src` 预填为
+  `<安装目录>/beacons/beacon-tcp`，并自动探测 Go 工具链填 `go_bin`，
+  `work_dir` 缺省 `<安装目录>/build`——装完即可在 master 直接「载荷生成」。
+- **载荷生成与横向链路解耦**：`builder_v1` / `implant.menu` / `implant.generate`
+  改为常驻声明与常驻装配（菜单在工具链/源码树不可用时返回 `available=false` +
+  可读原因，与平台内置监听器一致）。此前这两项只在 `lateral.enabled=true` 时
+  才声明，导致 `host.inject` / `host.clone` 声明的注入/克隆编排在未启用横向
+  链路的节点上调用 `GeneratePayload` 会落到 `UNIMPLEMENTED`——能力声明与实际
+  实现不一致，本次修正。
+
+### Changed
+
+- 基础能力清单 29 → **31 项**（新增常驻的 `implant.menu` / `implant.generate`），
+  启用横向链路后 36 项不变（横向操作 5 项）；基础 features 增加 `builder_v1`。
+- 单元测试的编译集成用例缺省源码树从 `../beacon-tcp` 改为 `beacons/beacon-tcp`
+  （随仓库提交，可直接跑全量）；`XT_BEACON_SRC` 仍可指向任意 checkout 覆盖。
+- `packaging/package.sh` 打包时校验/收录 `beacons/`，并在打包前做敏感信息
+  硬校验（包内不得出现接入密钥、PSK、私钥或数据库文件）。
+
+### 校验
+
+- `gofmt -l .` 无输出；`go vet ./...`、`go test ./...` 全绿（含随仓库源码树的
+  真实 windows 载荷编译 + PE→hex 生成用例）；后门模块与 tcpproto 模块独立
+  `go test ./...`、windows/amd64 + linux/amd64 交叉编译全绿；
+- 安装包 `install.sh --render-only` 可渲染出预填好的 `lateral.builder.*` 参数；
+  发布资产 `listener_tcp-v1.8.1-linux-amd64.tar.gz`。
+
 ## [1.8.0]
 
 ### Added

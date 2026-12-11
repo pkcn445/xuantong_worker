@@ -69,16 +69,17 @@ func TestLateralServicePassesSDKGates(t *testing.T) {
 	}
 }
 
-// TestLateralServiceImplementsProvider 守护：扩展类型确实实现了两个可选接口，
-// 未启用横向的基础类型则没有（master 侧按未实现降级）。
+// TestLateralServiceImplementsProvider 守护：Builder 在基础类型上常驻实现（载荷
+// 生成与横向链路开关解耦），LateralProvider 只在扩展类型上实现（未启用横向时
+// 横向 RPC 回 UNIMPLEMENTED，master 侧按未实现降级）。
 func TestLateralServiceImplementsProvider(t *testing.T) {
 	led := newLedger()
 	base := &service{led: led, sdkConfigPath: "x"}
 	if _, ok := interface{}(base).(listenerworker.LateralProvider); ok {
 		t.Fatal("基础服务不应实现 LateralProvider（否则未启用横向时也会暴露入口）")
 	}
-	if _, ok := interface{}(base).(listenerworker.Builder); ok {
-		t.Fatal("基础服务不应实现 Builder")
+	if _, ok := interface{}(base).(listenerworker.Builder); !ok {
+		t.Fatal("基础服务应实现 Builder：注入/克隆与 payload 生成不依赖横向链路")
 	}
 	impl := &lateralService{service: base}
 	if _, ok := interface{}(impl).(listenerworker.LateralProvider); !ok {

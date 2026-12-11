@@ -8,45 +8,56 @@
 master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901（XTLP/1，AES-256-GCM）──▶ 后门
 ```
 
-- 当前版本：**1.8.0**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
+- 当前版本：**1.8.1**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
 - 安装包：`xt-package/1` 标准包，发布在 [`listener_tcp` release](https://github.com/pkcn445/xuantong_worker/releases)；安装说明见 [`packaging/README-package.md`](packaging/README-package.md)
 
-## 0. 与 SDK 的关系（重要）
+## 0. 目录与 SDK 的关系
 
-本实现只用 SDK 的接口与底座，**SDK 源码不随本仓库提交**（避免把 SDK 源码、依赖与
-vendor 混进节点实现）：
+本实现包含**监听器节点 + 配套后门 + 线协议模块**，三者同目录收录、一起演进，
+不再分散到 SDK 示例里：
 
-- `go.mod` 通过 `replace xuantong/sdk => ../../sdk`、`replace xuantong/tcpproto => ../../sdk/tcpproto`
-  引用 SDK；
-- 构建前把 SDK 放到**仓库根**的 `sdk/` 目录（仓库根 `.gitignore` 已忽略 `/sdk/`）：
+- 节点实现：本目录（`package main`，`module xuantong/tcplistener`）；
+- 配套后门：`beacons/beacon-tcp/`（`module xuantong/tcpbeacon`，go 1.20，
+  Windows 7 可用），由本节点的载荷生成功能现场编译投放；
+- 线协议：`beacons/tcpproto/`（`module xuantong/tcpproto`，go 1.20），监听器与
+  后门共用的 XTLP/1 帧/握手/加密/任务解析。
 
-  ```bash
-  # 方式一：平台交付包里的 SDK.zip 解压到 xuantong_worker/sdk
-  # 方式二：从主仓复制（SDK 与主仓同源）
-  git clone https://github.com/pkcn445/xuantong /tmp/xuantong
-  cp -a /tmp/xuantong/sdk <仓库根>/sdk
-  ```
+`go.mod` 通过 `replace xuantong/tcpproto => ./beacons/tcpproto` 引用线协议模块
+（后门侧为 `../tcpproto`），**不依赖 SDK 交付包里的副本**。唯一的 SDK 依赖是
+`xuantong/sdk`（workersdk 等共享底座）：SDK 源码**不随本仓库提交**（避免把 SDK
+源码、依赖与 vendor 混进节点实现），构建前放到**仓库根**的 `sdk/` 目录（仓库根
+`.gitignore` 已忽略 `/sdk/`）：
 
-- 目录结构：
+```bash
+# 方式一：平台交付包里的 SDK.zip 解压到 xuantong_worker/sdk
+# 方式二：从主仓复制（SDK 与主仓同源）
+git clone https://github.com/pkcn445/xuantong /tmp/xuantong
+cp -a /tmp/xuantong/sdk <仓库根>/sdk
+```
 
-  ```
-  listener/tcp-listener/
-    README.md              # 本文件（协议、构建、能力、配置、限制）
-    VERSION CHANGELOG.md   # 节点版本与变更记录
-    main.go  service.go …  # 节点实现（package main）
-    shellcode.go           # Windows x64 注入载荷（PE 映像 hex，供 0xB4/0xA3）
-    *_test.go              # 单元 / 协议 / 集成测试
-    go.mod  go.sum         # 独立 Go module（xuantong/tcplistener）
-    config.example.json    # 节点配置（config.json）无密钥模板
-    tcp.example.json       # 数据面配置（tcp.json）字段示例
-    packaging/             # xt-package/1 打包与安装
-      package.sh  install.sh  install-systemd.sh
-      config.template.json  xt-listener.service  README-package.md
-  ```
+目录结构：
 
-  注入/克隆载荷是**编译产物（windows/amd64 PE 映像）的 hex 文本**：后门取件后
-  校 sha256、解码，并按 PE 反射加载注入目标进程（不落盘、不依赖外部 shellcode
-  工具链）。本节点不携带第三方 donut/PE 解析代码，只依赖 SDK 与标准库。
+```
+listener/tcp-listener/
+  README.md              # 本文件（协议、构建、能力、配置、限制）
+  VERSION CHANGELOG.md   # 节点版本与变更记录
+  main.go  service.go …  # 节点实现（package main）
+  shellcode.go           # Windows x64 注入载荷（PE 映像 hex，供 0xB4/0xA3）
+  *_test.go              # 单元 / 协议 / 集成测试
+  go.mod  go.sum         # 独立 Go module（xuantong/tcplistener）
+  config.example.json    # 节点配置（config.json）无密钥模板
+  tcp.example.json       # 数据面配置（tcp.json）字段示例
+  beacons/               # 配套后门与线协议（随实现目录一起提交）
+    beacon-tcp/          #   配套后门（go 1.20；含 config_default.go 编译模板）
+    tcpproto/            #   XTLP/1 线协议模块（监听器与后门共用）
+  packaging/             # xt-package/1 打包与安装
+    package.sh  install.sh  install-systemd.sh
+    config.template.json  xt-listener.service  README-package.md
+```
+
+注入/克隆载荷是**编译产物（windows/amd64 PE 映像）的 hex 文本**：后门取件后
+校 sha256、解码，并按 PE 反射加载注入目标进程（不落盘、不依赖外部 shellcode
+工具链）。本节点不携带第三方 donut/PE 解析代码，只依赖 SDK 与标准库。
 
 ## 1. 构建
 
@@ -69,9 +80,21 @@ go vet ./...
 go test ./...
 ```
 
-> 单元测试里的**编译集成用例**需要真实的后门源码树：缺省找 `../beacon-tcp`，
-> 找不到时自动跳过；也可用 `XT_BEACON_SRC=<beacon-tcp 源码目录> go test ./...`
-> 跑全量（建议指向 `<仓库根>/sdk/examples/beacon-tcp`）。
+> 单元测试里的**编译集成用例**使用随仓库提交的配套后门源码树
+> `beacons/beacon-tcp`（无需额外放置 SDK 示例），可直接跑全量；也可用
+> `XT_BEACON_SRC=<beacon-tcp 源码目录> go test ./...` 指向任意 checkout。
+
+配套后门与线协议模块可独立构建（后门锁 go 1.20：Win7 目标必须用 1.20 工具链）：
+
+```bash
+# 配套后门：Windows（Win7 用 go 1.20 交叉编译）/ Linux
+cd beacons/beacon-tcp
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 /path/to/go1.20/bin/go build -trimpath -ldflags "-s -w" -o dist/beacon.exe .
+CGO_ENABLED=0 GOOS=linux go build -o dist/beacon .
+
+# 线协议模块自检
+cd ../tcpproto && go test ./...
+```
 
 ## 2. 打包与安装
 
@@ -80,14 +103,19 @@ go test ./...
 cd listener/tcp-listener
 bash packaging/package.sh
 # 产物：
-#   dist/listener_tcp-v1.7.1-linux-amd64.tar.gz
+#   dist/listener_tcp-v1.8.1-linux-amd64.tar.gz
 #   dist/SHA256SUMS.txt
 
 # 目标机上：
-tar -xzf listener_tcp-v1.7.1-linux-amd64.tar.gz
+tar -xzf listener_tcp-v1.8.1-linux-amd64.tar.gz
 cd tcp-listener
 sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
 ```
+
+> 安装包内置 `beacons/`（配套后门源码 + 线协议模块）：安装器会把
+> `lateral.builder.beacon_src` 预填为 `<安装目录>/beacons/beacon-tcp`，
+> 并自动探测系统 Go 填 `go_bin`/`work_dir`——装完即可在 master 直接生成载荷
+> （见安装说明 §8），**不需要再单独放置 SDK 源码**。
 
 安装脚本负责 `--init` 引导、配置落盘、systemd 服务化、就绪判定与 `xt-deploy/1`
 部署结果（末行 JSON 含 16 位接入密钥）。完整参数、配置字段、升级/回滚/排障见
@@ -137,15 +165,15 @@ cat /opt/xuantong/tcp-listener/key.txt
 前端「节点管理 → 添加」：IP = 节点可达 IP，端口 = `rpc_listen` 的端口，密钥 = `key.txt` 内容。
 添加后点「探活」，台账里应看到：
 
-- `kind=listener`、`spec=tcp/v1`、`features=["console_v1","host_command_v1"]`；
-- 能力清单 29 个操作（见 §5）；
+- `kind=listener`、`spec=tcp/v1`、`features=["console_v1","host_command_v1","builder_v1"]`；
+- 能力清单 31 个操作（基础；载荷生成常驻声明，不依赖横向链路开关，见 §5）；
 - `meta_json.extra` 里 `transport=tcp` / `proto=xtlp/1` / `port=<数据面端口>`。
 
 启用横向链路后（`tcp.json` 的 `lateral.enabled=true`）另外多出：
 
-- `features=["console_v1","host_command_v1","lateral_v1","builder_v1"]`；
-- 能力清单 36 个操作（新增 `host.lateral.list/create/start/close/remove` 与
-  `implant.menu` / `implant.generate`）；
+- `features=["console_v1","host_command_v1","builder_v1","lateral_v1"]`；
+- 能力清单 36 个操作（新增 `host.lateral.list/create/start/close/remove` 5 项；
+  `implant.menu` / `implant.generate` 已在基础清单里，不随开关变化）；
 - `meta_json.extra.lateral.protocol=xt-lateral/v1`、`relay=<中继端口>`、`route=<随机路由>`。
 
 ## 5. 已实现 / 未实现
@@ -160,7 +188,7 @@ cat /opt/xuantong/tcp-listener/key.txt
 | `plugin.load` | ✅（含后门执行） | 监听器对 0xA8 完全透明、凭据段脱敏；配套后门负责取件与 bof/pe/elf/exe 执行 |
 | 文件投递 / 回传（0xA5 / 0xA6） | ✅（含后门执行） | 节点只做不透明中转；后门走拉取落地 / 推送回传（需 file 节点路由配置） |
 | 横向链路（4 个可选方法） | ✅（按配置开关） | `tcp.json` 的 `lateral.enabled=true` 时启用；未启用时回 `UNIMPLEMENTED`、不声明能力（fail-closed）。见 §6 |
-| Builder / 载荷生成 | ✅（按配置开关） | 与横向链路同一个开关；需要 Go 工具链与 beacon 源码树，缺任一项时菜单返回 `available=false` + 可读原因。载荷菜单含 `trojan`、`lateral_leaf` 与 **`windows_shellcode`**（注入/克隆载荷，见 §5.1） |
+| Builder / 载荷生成 | ✅（常驻） | 常驻装配、不依赖横向链路开关：需要 Go 工具链与后门源码树（安装包自带 `beacons/beacon-tcp`）；缺任一项时菜单返回 `available=false` + 可读原因，注入/克隆仍由 master 按主机 caps fail-closed 门控。载荷菜单含 `trojan`、`lateral_leaf` 与 **`windows_shellcode`**（注入/克隆载荷，见 §5.1） |
 | 插件治理（0xAB） | ✅（含后门执行） | 后门维护运行中插件登记表并响应 `list` / `kill\|<编号>`；后门声明 `plugin_ctl_v1` 后节点才放行 |
 | 超级终端（0xB3 / `dp_key_v1`） | ✅（含后门执行） | 监听器对 0xB3 只是不透明中转；后门声明 `dp_key_v1` 并直连 pty 节点的终端 WebSocket（字节流不经本节点/master） |
 | 终止进程（0xAA / `host.proc.kill`） | ✅（含后门执行） | 后门声明 `proc_kill_v1` 后 master 才下发；后门自身 PID / 系统 PID 双端护栏 |
@@ -201,6 +229,9 @@ cat /opt/xuantong/tcp-listener/key.txt
 
 依赖与门控（fail-closed）：
 
+- 载荷生成（Builder）与注入/克隆编排**不依赖横向链路开关**：安装包内置配套后门
+  源码树时，只要 Go 工具链可用即可在 master「载荷生成」直接生成；`lateral.enabled`
+  只控制横向中继链路本身；
 - 注入/克隆需要主机为 **Windows x64**、后门声明 `proc_inject_v1` / `proc_clone_v1`，
   且操作员在 master 选择一个可用的文件管理节点；任一项不满足 master 会在下发前拒绝；
 - 端口转发需要代理节点声明的模式能力与后门 caps（`proxy_stream_key_v1`，
@@ -354,8 +385,11 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 9. **横向链路台账只在内存里**：节点重启后链路记录清空，由 master 重新创建链路并下发
    0xB6 恢复；只支持 TCP 传输与 `bind` / `reverse` 两个方向；数据面代拨（OPEN(connect)）
    未开放。
-10. **载荷编译需要目标机具备工具链与源码树**：本安装包默认不带 SDK 源码与 Go 工具链，
-    需要在 `tcp.json` 的 `lateral.builder` 里指向现场准备好的路径（见安装说明 §8）。
+10. **载荷生成需要 Go 工具链**：安装包自带配套后门源码树
+    （`<安装目录>/beacons/beacon-tcp`，含其 replace 的 `tcpproto` 模块），只需
+    把 `lateral.builder.go_bin` 指向可执行的 Go 工具链（安装器会自动探测系统
+    `go`）；Windows 7 目标另需 `target_go_bin` 的 go 1.20。需要自定义后门源码时
+    用 `XT_BUILDER_BEACON_SRC` / `lateral.builder.beacon_src` 覆盖。
 11. **注入 / 克隆载荷依赖后门源码树 + Windows 工具链**：`windows_shellcode` 由本节点
     现场编译 `beacon_src` 并把整份 PE 转成 hex 文本；`lateral.builder.go_bin`（或
     `target_go_bin`）不可用时注入/克隆在 master 侧会拿到可读的生成失败原因。
@@ -369,12 +403,14 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 13. **0xB5 只回执一次受理结果**：长驻转发在后台维护，后续「转发已建立 / 已关闭」
     只写节点日志；转发状态以代理节点的转发列表为准（`proxy.forward.list`）。
 
-## 11. 配套后门
+## 11. 配套后门（随实现目录收录）
 
-后门（`beacon-tcp`）**不随本仓库提交**，它是 SDK 示例的一部分，需要从 SDK 获取
-（与上文的 SDK 放置方式一致）：
+后门源码在 [`beacons/beacon-tcp/`](beacons/beacon-tcp/)（独立 Go module，go 1.20），
+线协议在 [`beacons/tcpproto/`](beacons/tcpproto/)；本节点的载荷生成、注入与克隆
+都直接编译这棵源码树（`-overlay` 注入 `config_default.go` 模板），不依赖 SDK
+示例目录：
 
-| 步骤 | 命令 |
+| 步骤 | 命令（在 `beacons/beacon-tcp` 下） |
 |---|---|
 | 编译（Win7） | `GOROOT=/path/to/go1.20 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 /path/to/go1.20/bin/go build -trimpath -ldflags "-s -w" -o beacon.exe .` |
 | 生成配置 | `beacon.exe -init -listener <节点>:27901 -psk <tcp.json 的 psk>` |
@@ -387,6 +423,14 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 后门靠 `beacon.json` 的 `lateral.role` 决定横向角色（`parent` / `leaf`，不配就是直连后门）；
 叶子载荷通常不用手写配置：节点编译时把 `link_id` / `link_key` / 传输与方向注进二进制。
 
+> 安装包内置 `beacons/`：安装器会把 `lateral.builder.beacon_src` 预填为
+> `<安装目录>/beacons/beacon-tcp`、自动探测 Go 填 `go_bin`，`work_dir` 缺省
+> `<安装目录>/build`；第三方部署后无需再放 SDK 示例即可在 master 直接生成载荷。
+>
+> 注入/克隆载荷由本节点 `GeneratePayload(payload=windows_shellcode)` 现场生成，
+> 后门侧按五段内容用 HTTP 拉取路由取回 hex、校验 sha256 后解码并按 PE 反射加载
+> 注入（Windows 7 可用）。
+
 > 1.8.0 起，`host.inject` / `host.clone` / `host.proc.kill` / `proxy.forward.create`
 > 与文件治理操作需要**对应版本的后门**如实声明下列 caps（master 按主机 caps
 > fail-closed 门控；旧后门不会被下发，但操作入口会显示不可用）：
@@ -398,22 +442,23 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 > | `proc_clone_v1` | 0xA3 进程克隆 | 仅 Windows x64 |
 > | `proxy_stream_key_v1` | 0xB5 端口转发（per-stream 密钥） | Windows / Linux |
 > | `proxy_socks_v1` | 0xB5 `mode=socks5` 动态目标 | Windows / Linux |
->
-> 注入/克隆载荷由本节点 `GeneratePayload(payload=windows_shellcode)` 现场生成，
-> 后门侧按五段内容用 HTTP 拉取路由取回 hex、校验 sha256 后解码注入。
 
 ## 12. 自检
 
 ```bash
-# 单元 / 协议 / 集成测试
+# 监听器：单元 / 协议 / 集成测试（编译集成用例用随仓库的 beacons/beacon-tcp）
 go vet ./... && go test ./...
+
+# 配套后门与线协议模块
+(cd beacons/beacon-tcp && go test ./...)
+(cd beacons/tcpproto && go test ./...)
 
 # 合同自检（黑盒，需要 SDK 里的 workercheck）
 cd <SDK 目录>
 go run ./cmd/workercheck -addr 127.0.0.1:7970 -key "$(cat key.txt)" -kind listener
 # 期望：至少 L2；本节点为 L3（方法集与声明的可选能力全部 PASS）
 
-# 安装包自检（不需要 root，只渲染配置与单元）
+# 安装包自检（不需要 root，只渲染配置与单元；会预填包内 beacons/ 路径）
 cd listener/tcp-listener
 bash packaging/package.sh
 sh packaging/install.sh --render-only /tmp/tcp-render
@@ -423,7 +468,9 @@ sh packaging/install.sh --render-only /tmp/tcp-render
 
 - 节点版本见 [`VERSION`](VERSION)，对外变更见 [`CHANGELOG.md`](CHANGELOG.md)；
 - RPC 契约版本见 SDK 的 `xt-worker-contract/v1`（未变）；本节点自声明的协议标识是
-  `tcp/v1`，线协议版本见 `tcpproto`；
+  `tcp/v1`，线协议版本见 `beacons/tcpproto`；
+- 1.8.1 起：配套后门与线协议模块（`beacons/`）随实现目录收录、随安装包分发，
+  安装器预填载荷生成参数；载荷生成与横向链路开关解耦；
 - 本仓库收录时配套改动（不改变节点对外版本）：SDK 不再随仓库提交、打包/安装脚本
   按 `xt-package/1` 重写、载荷编译的相对路径问题修复、编译集成用例支持 `XT_BEACON_SRC`。
 

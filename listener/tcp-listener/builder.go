@@ -184,7 +184,7 @@ func gorootOf(goBin string) string {
 //
 // 工具链缺失时**不整体失败**：返回 available=false + 全禁用选项与原因，让
 // master 能展示「缺什么」，而不是报「节点未升级」。
-func (s *lateralService) GetBuilderMenu(ctx context.Context, req *pb.BuilderMenuReq) (*pb.BuilderMenuRsp, error) {
+func (s *service) GetBuilderMenu(ctx context.Context, req *pb.BuilderMenuReq) (*pb.BuilderMenuRsp, error) {
 	targetOS := strings.TrimSpace(req.GetOs())
 	targetArch := strings.TrimSpace(req.GetArch())
 	if targetOS == "" {
@@ -293,7 +293,7 @@ func disableAll(menu *pb.BuilderMenu, reason string) {
 }
 
 // GeneratePayload 按菜单键生成载荷并推到文件节点。
-func (s *lateralService) GeneratePayload(ctx context.Context, req *pb.GeneratePayloadReq) (*pb.GeneratePayloadRsp, error) {
+func (s *service) GeneratePayload(ctx context.Context, req *pb.GeneratePayloadReq) (*pb.GeneratePayloadRsp, error) {
 	rsp := &pb.GeneratePayloadRsp{}
 	targetOS := strings.TrimSpace(req.GetOs())
 	targetArch := strings.TrimSpace(req.GetArch())
@@ -379,7 +379,7 @@ func (s *lateralService) GeneratePayload(ctx context.Context, req *pb.GeneratePa
 // 字节内容是 **PE 映像的 hex 文本**：sha256 与 size 都按 hex 文本计算/上报
 // （master 的产物台账与 StatObject 尺寸校验都用这两个值），后门取件后先校验
 // 摘要再解码，按反射加载注入目标进程。
-func (s *lateralService) generateWindowsShellcode(ctx context.Context, req *pb.GeneratePayloadReq, rsp *pb.GeneratePayloadRsp) (*pb.GeneratePayloadRsp, error) {
+func (s *service) generateWindowsShellcode(ctx context.Context, req *pb.GeneratePayloadReq, rsp *pb.GeneratePayloadRsp) (*pb.GeneratePayloadRsp, error) {
 	targetOS := strings.TrimSpace(req.GetOs())
 	targetArch := strings.TrimSpace(req.GetArch())
 	if targetOS != "windows" || targetArch != "amd64" {

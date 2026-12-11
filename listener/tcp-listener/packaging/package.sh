@@ -5,13 +5,14 @@
 #   ./package.sh [输出目录]        # 缺省输出到 dist/
 #   GO=/path/to/go ./package.sh    # 指定 Go 工具链（缺省 PATH 上的 go）
 #
-# 前置：Worker SDK 不随本仓库提交。构建前把 SDK 放到仓库根目录：
-#   <repo>/sdk                  SDK 模块根（go.mod: module xuantong/sdk）
-#   <repo>/sdk/tcpproto         线协议模块（go.mod: module xuantong/tcpproto）
-# 取得方式（任选其一）：
-#   - 平台交付包里的 SDK.zip 解压到 <repo>/sdk；
-#   - 从主仓复制：git clone https://github.com/pkcn445/xuantong && cp -a xuantong/sdk <repo>/sdk
-# 仓库根 .gitignore 已忽略 /sdk/，不会误提交。
+# 前置：
+#   - Worker SDK 不随本仓库提交，构建前放到仓库根：<repo>/sdk（module xuantong/sdk）；
+#     取得方式（任选其一）：
+#       * 平台交付包里的 SDK.zip 解压到 <repo>/sdk；
+#       * 从主仓复制：git clone https://github.com/pkcn445/xuantong && cp -a xuantong/sdk <repo>/sdk
+#     仓库根 .gitignore 已忽略 /sdk/，不会误提交。
+#   - 配套后门源码与线协议模块随实现目录收录：beacons/beacon-tcp、beacons/tcpproto。
+#     它们会被**原样打进安装包**（第三方装完即可用节点现场编译载荷，无需另放 SDK 示例）。
 #
 # 产物（包名 tcp-listener，清单 version 取 VERSION 文件）：
 #   dist/tcp-listener/                                  包根（即安装根）
@@ -26,6 +27,7 @@
 #   tcp.example.json      数据面配置示例（文档用，不含真实密钥）
 #   xt-listener           Linux/amd64 节点二进制
 #   xt-listener.service   systemd 单元模板
+#   beacons/              配套后门源码树 + 线协议模块（节点现场编译载荷用）
 #   README.md             安装/配置/运维说明（由 packaging/README-package.md 渲染）
 set -eu
 LC_ALL=C
@@ -61,7 +63,8 @@ die() { echo "package: $*" >&2; exit 1; }
 
 command -v "$GO" >/dev/null 2>&1 || die "找不到 Go 工具链：$GO（用 GO=... 指定）"
 [ -f "$SDK_DIR/go.mod" ] || die "缺少 Worker SDK：$SDK_DIR（把 SDK 放到仓库根 sdk/，见脚本头部说明）"
-[ -f "$SDK_DIR/tcpproto/go.mod" ] || die "缺少线协议模块：$SDK_DIR/tcpproto"
+[ -f "$WORKER_DIR/beacons/beacon-tcp/go.mod" ] || die "缺少配套后门源码树：$WORKER_DIR/beacons/beacon-tcp"
+[ -f "$WORKER_DIR/beacons/tcpproto/go.mod" ] || die "缺少线协议模块：$WORKER_DIR/beacons/tcpproto"
 [ -f "$WORKER_DIR/go.mod" ] || die "缺少 $WORKER_DIR/go.mod"
 [ -f "$SCRIPT_DIR/install.sh" ] || die "缺少 packaging/install.sh"
 [ -f "$SCRIPT_DIR/install-systemd.sh" ] || die "缺少 packaging/install-systemd.sh"
@@ -116,6 +119,35 @@ if grep -Eq '"(session_key|secure_key|access_key|payload_secret|local_key)"[[:sp
     die "包内 config.json 含非空密钥字段（包内配置必须是无密钥模板）"
 fi
 
+# 配套后门源码树 + 线协议模块：随包分发，第三方装完即可让节点现场编译载荷。
+# 只收源码（不含构建产物/编译缓存/数据库/密钥文件）；go.sum/go.mod 原样保留。
+echo "==> 收录配套后门源码与线协议模块"
+mkdir -p "$PKG_DIR/beacons"
+( cd "$WORKER_DIR/beacons" && tar -cf - \
+    --exclude='build' --exclude='dist' --exclude='.cache' \
+    --exclude='*.exe' --exclude='*.test' --exclude='*.db' \
+    --exclude='*.db-wal' --exclude='*.db-shm' \
+    --exclude='key.txt' --exclude='*.pfx' --exclude='*.pem' --exclude='*.key' . ) \
+    | tar -xf - -C "$PKG_DIR/beacons"
+if [ -d "$PKG_DIR/beacons/build" ]; then
+    die "beacons/ 里混进了编译工作目录 build/"
+fi
+if ! find "$PKG_DIR/beacons" -type f -name '*.go' | grep -q .; then
+    die "beacons/ 里没有 Go 源码（源码树不完整？）"
+fi
+if [ ! -f "$PKG_DIR/beacons/beacon-tcp/go.mod" ] || [ ! -f "$PKG_DIR/beacons/tcpproto/go.mod" ]; then
+    die "beacons/ 缺少 go.mod（beacon-tcp 或 tcpproto）"
+fi
+# 敏感材料硬校验：源码树里不得夹带密钥/数据库/二进制，也不得含非空密钥字段。
+if find "$PKG_DIR/beacons" -type f \( \
+        -name 'key.txt' -o -name '*.db' -o -name '*.db-wal' -o -name '*.db-shm' \
+        -o -name '*.exe' -o -name '*.pfx' -o -name '*.pem' -o -name '*.key' \) | grep -q .; then
+    die "beacons/ 里夹带了密钥/数据库/二进制文件（源码树必须干净）"
+fi
+if grep -REq '"(session_key|secure_key|access_key|payload_secret|local_key)"[[:space:]]*:[[:space:]]*"[^"]{8,}"' "$PKG_DIR/beacons"; then
+    die "beacons/ 里出现了非空密钥字段（源码树不得包含真实凭据）"
+fi
+
 BIN_SHA="$(sha256sum "$PKG_DIR/$BIN_FILE" | awk '{print $1}')"
 cat > "$PKG_DIR/package.json" <<EOF
 {
@@ -127,7 +159,7 @@ cat > "$PKG_DIR/package.json" <<EOF
   "arch": ["$ARCH"],
   "binary": "$BIN_FILE",
   "binary_sha256": "$BIN_SHA",
-  "description": "TCP 协议监听器节点（XTLP/1，spec=tcp/v1；主机台账 / 任务队列 / payload 下载 / 横向链路 / 载荷生成）"
+  "description": "TCP 协议监听器节点（XTLP/1，spec=tcp/v1；主机台账 / 任务队列 / payload 下载 / 横向链路 / 载荷生成 / 注入克隆 / 端口转发；内置配套后门源码与线协议模块）"
 }
 EOF
 

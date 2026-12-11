@@ -34,7 +34,7 @@ func TestLateralSmokeRealBeacon(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("端到端冒烟需要在本机执行编译出的 ELF；Windows 上无法 exec linux/amd64 产物，跳过")
 	}
-	beaconDir := filepath.Join("..", "beacon-tcp")
+	beaconDir := filepath.Join("beacons", "beacon-tcp")
 	if _, err := os.Stat(beaconDir); err != nil {
 		t.Skipf("后门模块不在 %s，跳过端到端冒烟", beaconDir)
 	}

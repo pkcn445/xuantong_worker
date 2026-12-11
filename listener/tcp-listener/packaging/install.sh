@@ -23,7 +23,7 @@
 #     XT_LATERAL_ENABLED      设为 1 启用横向链路（缺省关闭；启用后另开中继端口）
 #     XT_LATERAL_LISTEN       横向中继监听地址，缺省 0.0.0.0:27902
 #     XT_LATERAL_PUBLIC_HOST  横向中继对外地址，缺省取 public_addr 的主机部分
-#     XT_BUILDER_GO_BIN       载荷编译用 Go（缺省：包内 tools/go 或 PATH 上的 go）
+#     XT_BUILDER_GO_BIN       载荷编译用 Go（缺省：包内 tools/go，否则自动探测系统 go）
 #     XT_BUILDER_BEACON_SRC   后门源码树目录（缺省：包内 beacons/beacon-tcp）
 #     XT_BUILDER_WORK_DIR     编译工作目录（缺省：<安装目录>/build）
 #     XT_BUILDER_TARGET_GO_BIN Windows 7 兼容编译用 go 1.20（缺省：包内 tools/go1.20）
@@ -418,8 +418,19 @@ if [ -n "$RENDER_ONLY" ]; then
         *) R_LATERAL_ENABLED=false ;;
     esac
     R_GO_BIN="$XT_BUILDER_GO_BIN"
+    if [ -z "$R_GO_BIN" ]; then
+        _rgo="$(command -v go 2>/dev/null || true)"
+        if [ -n "$_rgo" ]; then
+            _rgo="$(readlink -f "$_rgo" 2>/dev/null || printf '%s' "$_rgo")"
+            if "$_rgo" version >/dev/null 2>&1; then R_GO_BIN="$_rgo"; fi
+        fi
+    fi
     R_BEACON_SRC="$XT_BUILDER_BEACON_SRC"
+    if [ -z "$R_BEACON_SRC" ] && [ -f "$PACKAGE_ROOT/beacons/beacon-tcp/go.mod" ]; then
+        R_BEACON_SRC="$PACKAGE_ROOT/beacons/beacon-tcp"
+    fi
     R_WORK_DIR="$XT_BUILDER_WORK_DIR"
+    if [ -z "$R_WORK_DIR" ] && [ -n "$R_BEACON_SRC" ]; then R_WORK_DIR="$RENDER_DIR/build"; fi
     R_TARGET_GO_BIN="$XT_BUILDER_TARGET_GO_BIN"
 
     cp "$CONFIG_TEMPLATE" "$RENDER_DIR/config.json"
@@ -637,6 +648,19 @@ if [ "$TCP_FRESH" = "1" ]; then
     _lateral_listen="${XT_LATERAL_LISTEN:-0.0.0.0:27902}"
     _go_bin="$XT_BUILDER_GO_BIN"
     if [ -z "$_go_bin" ] && [ -n "$TOOLCHAIN" ]; then _go_bin="$TOOLCHAIN/go/bin/go"; fi
+    if [ -z "$_go_bin" ]; then
+        # 包内不带工具链时自动探测系统 Go：systemd 单元不继承登录 PATH，
+        # 这里写进 tcp.json 的必须是解析软链后的绝对路径，否则编译能力装完即坏。
+        _sys_go="$(command -v go 2>/dev/null || true)"
+        if [ -n "$_sys_go" ]; then
+            _cand_go="$(readlink -f "$_sys_go" 2>/dev/null || printf '%s' "$_sys_go")"
+            if "$_cand_go" version >/dev/null 2>&1; then
+                _go_bin="$_cand_go"
+            else
+                _warn "探测到的 go 不可执行（$_cand_go）：不写入 builder.go_bin，需要时用 XT_BUILDER_GO_BIN 指定"
+            fi
+        fi
+    fi
     _beacon_src="$XT_BUILDER_BEACON_SRC"
     if [ -z "$_beacon_src" ] && [ -f "$INSTALL_DIR/beacons/beacon-tcp/go.mod" ]; then
         _beacon_src="$INSTALL_DIR/beacons/beacon-tcp"
@@ -647,6 +671,9 @@ if [ "$TCP_FRESH" = "1" ]; then
     _work_dir="$XT_BUILDER_WORK_DIR"
     if [ -z "$_work_dir" ] && { [ -n "$_go_bin" ] || [ -n "$_beacon_src" ]; }; then
         _work_dir="$INSTALL_DIR/build"
+    fi
+    if [ -n "$_beacon_src" ] && [ -z "$_go_bin" ]; then
+        _warn "未探测到 Go 工具链：载荷生成 / 注入 / 克隆暂不可用；安装后编辑 $TCP_CONFIG_PATH 的 lateral.builder.go_bin 并重启服务"
     fi
     _target_go_bin="$XT_BUILDER_TARGET_GO_BIN"
     if [ -z "$_target_go_bin" ] && [ -x "$INSTALL_DIR/tools/go1.20/bin/go" ]; then

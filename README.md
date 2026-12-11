@@ -32,10 +32,14 @@ listener/
     README.md             # 协议、端口、回连方式、能力清单、配置字段
     config.example.json   # 无密钥配置模板（真实配置由首启 --init 生成）
     *.go
+    <companion>/          # 可选：与实现强耦合的配套源码（后门、线协议、模板等）
 ```
 
 - 目录名用小写短横线（如 `my-tcp-listener`），必要时加作者/组织前缀（如 `acme-dns`）；
 - 每个实现必须有 README 与 `config.example.json`；
+- **与实现强耦合的配套源码不分离**：配套后门、线协议模块、构建/安装模板等属于节点实现
+  自身，放在实现目录的子目录里随仓库提交（如 `listener/tcp-listener/beacons/`），
+  并随 `xt-package/1` 安装包分发；只有共享 SDK（`xuantong/sdk`）不提交；
 - 需要独立 Go module 的实现把 `go.mod` 放在实现目录内，通过 `replace xuantong/sdk => …` 引用 SDK；
 - 约定的 SDK 放置位置是**仓库根的 `sdk/`**（如 `replace xuantong/sdk => ../../sdk`）。SDK 源码
   **不随本仓库提交**（`.gitignore` 已忽略 `/sdk/`），构建前自行放置：解压平台交付包的 `SDK.zip`，
@@ -45,7 +49,7 @@ listener/
 
 | 目录 | 协议 / 规范标识 | 说明 |
 |---|---|---|
-| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 1.7.1：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传中转、横向链路与载荷生成（按配置开关）；安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
+| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 **1.8.1**：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传、注入/克隆/终止进程/端口转发/文件治理、横向链路与载荷生成；**配套后门源码（`beacons/beacon-tcp/`）与线协议模块（`beacons/tcpproto/`）随实现目录收录并打进安装包**，第三方装完即可直接用节点生成载荷。安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
 
 ## 开发一个 worker
 

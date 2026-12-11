@@ -27,3 +27,6 @@ bin/
 .env
 .env.*
 SDK
+# 节点现场编译缓存（测试/本地编译缺省落在 beacon_src 同级 build/）
+listener/tcp-listener/beacons/build/
+listener/tcp-listener/build/

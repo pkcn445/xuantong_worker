@@ -17,14 +17,14 @@ import (
 
 // testBeaconSrc 返回后门源码树路径，供需要真实编译的集成用例使用。
 //
-// 源码树不随本仓库提交（beacon 依赖 SDK，SDK 也不随本仓库提交）：缺省找
-// ../beacon-tcp，可用 XT_BEACON_SRC 指向任意 checkout；不存在时跳过对应用例，
-// 让纯本地的解析/状态测试仍然可跑。
+// 源码树随本仓库提交（beacons/beacon-tcp，含它 replace 的 tcpproto 模块），
+// 因此缺省就能跑全量；可用 XT_BEACON_SRC 指向任意 checkout 覆盖，不存在时
+// 跳过对应用例，让纯本地的解析/状态测试仍然可跑。
 func testBeaconSrc(t *testing.T) string {
 	t.Helper()
 	dir := strings.TrimSpace(os.Getenv("XT_BEACON_SRC"))
 	if dir == "" {
-		dir = filepath.Join("..", "beacon-tcp")
+		dir = filepath.Join("beacons", "beacon-tcp")
 	}
 	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 		t.Skipf("后门源码树不在 %s（可用 XT_BEACON_SRC 指定），跳过编译集成用例", dir)
@@ -82,7 +82,7 @@ func TestGeneratePayloadRejectsUnknownKeys(t *testing.T) {
 	led := newLedger()
 	svc := &service{led: led, sdkConfigPath: filepath.Join(dir, "listener_sdk.json")}
 	impl := &lateralService{service: svc}
-	svc.builder = newPayloadBuilder(builderConfig{BeaconSrc: "../beacon-tcp"}, "00", "127.0.0.1:27901")
+	svc.builder = newPayloadBuilder(builderConfig{BeaconSrc: "beacons/beacon-tcp"}, "00", "127.0.0.1:27901")
 	ctx := context.Background()
 
 	base := func() *pb.GeneratePayloadReq {
@@ -292,7 +292,7 @@ func TestBuildStagerPayloadRequiresListenerAddr(t *testing.T) {
 // 的可写路径。
 func TestCompileEnvFillsMissingSystemdDirs(t *testing.T) {
 	work := t.TempDir()
-	b := newPayloadBuilder(builderConfig{BeaconSrc: "../beacon-tcp", WorkDir: work}, "00", "")
+	b := newPayloadBuilder(builderConfig{BeaconSrc: "beacons/beacon-tcp", WorkDir: work}, "00", "")
 	t.Setenv("GOCACHE", "")
 	t.Setenv("GOPATH", "")
 	t.Setenv("HOME", "")
@@ -315,7 +315,7 @@ func TestCompileEnvFillsMissingSystemdDirs(t *testing.T) {
 
 // TestCompileEnvKeepsExplicitDirs 校验显式配置不被覆盖。
 func TestCompileEnvKeepsExplicitDirs(t *testing.T) {
-	b := newPayloadBuilder(builderConfig{BeaconSrc: "../beacon-tcp", WorkDir: t.TempDir()}, "00", "")
+	b := newPayloadBuilder(builderConfig{BeaconSrc: "beacons/beacon-tcp", WorkDir: t.TempDir()}, "00", "")
 	t.Setenv("GOCACHE", "/custom/cache")
 	t.Setenv("GOPATH", "/custom/gopath")
 	t.Setenv("HOME", "/custom/home")

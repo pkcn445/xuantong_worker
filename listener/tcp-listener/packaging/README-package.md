@@ -33,6 +33,8 @@ master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901�
 | `tcp.example.json` | 数据面配置 `tcp.json` 的字段示例（文档用，含占位符，勿直接使用） |
 | `xt-listener` | 节点二进制（Linux/amd64） |
 | `xt-listener.service` | systemd 单元模板（安装器渲染，不手工改） |
+| `beacons/beacon-tcp/` | **配套后门源码树**（含其 `go.mod` 与构建配置模板；节点现场编译载荷用，安装后落在 `<安装目录>/beacons/`） |
+| `beacons/tcpproto/` | **XTLP/1 线协议模块**（被后门的 `go.mod` replace 引用） |
 | `README.md` | 本说明 |
 
 ---
@@ -94,8 +96,11 @@ sudo XT_RPC_LISTEN=0.0.0.0:7970 \
 ### 3.1 安装脚本做了什么
 
 1. 预检：Linux / 架构 / 磁盘 / systemd / root / 端口占用（gRPC、数据面、横向中继）；
-2. 停旧服务（升级路径），复制二进制、单元模板、安装器、说明与示例；
-3. 首次安装时落盘 `config.json`（0600）与 `tcp.json`（0600，随机 PSK）；
+2. 停旧服务（升级路径），复制二进制、单元模板、安装器、说明、示例与
+   **配套后门源码树 `beacons/`**；
+3. 首次安装时落盘 `config.json`（0600）与 `tcp.json`（0600，随机 PSK），并把
+   `lateral.builder` 预填成「包内源码树 + 探测到的 Go + `<安装目录>/build`」，
+   装完即可在 master 直接生成载荷；
 4. 执行 `<二进制> --init` 幂等引导：补齐配置、生成 `key.txt`（16 位接入密钥，升级不换）；
 5. 推导并写回 `public_addr`（对外地址）；
 6. 渲染并安装 systemd 单元，`enable` + 启动；
@@ -133,10 +138,10 @@ sh ./install.sh --render-only /tmp/tcp-render
 | `XT_LATERAL_ENABLED` | `0` | 设为 `1` 启用横向链路（另开中继端口，见 §7） |
 | `XT_LATERAL_LISTEN` | `0.0.0.0:27902` | 横向中继监听地址（首次安装时生效） |
 | `XT_LATERAL_PUBLIC_HOST` | 取 `public_addr` 主机部分 | 横向中继对外地址 |
-| `XT_BUILDER_GO_BIN` | 包内 `tools/go` 或 PATH 上的 `go` | 载荷编译用 Go（见 §8） |
-| `XT_BUILDER_BEACON_SRC` | 包内 `beacons/beacon-tcp` | 后门源码树（载荷编译用） |
+| `XT_BUILDER_GO_BIN` | 自动探测系统 `go`（找不到则留空） | 载荷编译用 Go（见 §8）；建议绝对路径 |
+| `XT_BUILDER_BEACON_SRC` | 包内 `beacons/beacon-tcp` | 后门源码树（载荷编译用；安装后落在 `<安装目录>/beacons/beacon-tcp`） |
 | `XT_BUILDER_WORK_DIR` | `<安装目录>/build` | 编译工作目录（缓存跨重启复用） |
-| `XT_BUILDER_TARGET_GO_BIN` | 包内 `tools/go1.20/bin/go` | Windows 7 兼容编译用 go 1.20（Go 1.21 起不支持 Win7） |
+| `XT_BUILDER_TARGET_GO_BIN` | 空 | Windows 7 兼容编译用 go 1.20（Go 1.21 起不支持 Win7）；需要 Win7 载荷时指向本机 go 1.20 |
 | `XT_SKIP_TOOLCHAIN` | `0` | 设为 `1` 不展开包内 `tools/` 编译工具链 |
 | `XT_SKIP_MINGW` | — | 兼容旧安装脚本保留；本节点不依赖 mingw |
 | `XT_PACKAGE_ROOT` | `install.sh` 所在目录 | 安装包根目录 |
@@ -174,12 +179,12 @@ sh ./install.sh --render-only /tmp/tcp-render
 | `psk` | 32 字节预共享密钥的 hex（64 字符）。**与后门共享的唯一长期秘密**，首次安装随机生成、0600 落盘，不进日志/应答 |
 | `allow_from` | 可选对端白名单（IP/CIDR）；空表示不限制（仍要求 PSK 握手） |
 | `max_sessions` | 并发会话上限，缺省 256 |
-| `lateral.enabled` | 是否启用横向链路（缺省 `false`；启用后声明 `lateral_v1` + `builder_v1` 能力） |
+| `lateral.enabled` | 是否启用横向链路（缺省 `false`；只控制横向中继，**不影响载荷生成**；启用后声明 `lateral_v1` 能力） |
 | `lateral.listen` | 横向中继端点监听地址 |
 | `lateral.public_host` | 横向中继对外地址；空则取 `public_addr` 的主机部分 |
 | `lateral.route` / `lateral.node_secret` | **节点首启自动生成并落盘**，之后保持不变（变了会使命中继地址/未撤销链路失效） |
 | `lateral.builder.go_bin` | 载荷编译用 Go 工具链（可为软链，节点会先解析符号链接再推导 GOROOT） |
-| `lateral.builder.beacon_src` | 后门源码树目录（编译常规载荷/叶子载荷用） |
+| `lateral.builder.beacon_src` | 配套后门源码树目录（安装器预填 `<安装目录>/beacons/beacon-tcp`；编译常规/叶子/注入载荷用） |
 | `lateral.builder.work_dir` | 编译工作目录（缺省 `beacon_src` 同级 `build/`） |
 | `lateral.builder.target_go_bin` | Windows 7 目标专用工具链（go 1.20） |
 
@@ -195,8 +200,8 @@ sh ./install.sh --render-only /tmp/tcp-render
    - 密钥：`<安装目录>/key.txt` 里的 16 位接入密钥；
 2. 点「探活」，台账里应看到：
    - `kind=listener`、`spec=tcp/v1`、`version=v{{VERSION}}`；
-   - `features=["console_v1","host_command_v1"]`（启用横向后另加 `lateral_v1` / `builder_v1`）；
-   - 能力清单 **20 个操作**（启用横向后 27 个）；
+   - `features=["console_v1","host_command_v1","builder_v1"]`（启用横向后另加 `lateral_v1`）；
+   - 能力清单 **31 个操作**（启用横向后 36 个；载荷生成常驻声明，不依赖横向开关）；
    - `meta_json.extra` 里 `transport=tcp` / `proto=xtlp/1` / `port=<数据面端口>`；
 3. 被控端（后门）按 `tcp.json` 的 `listen` 与 `psk` 回连后，主机会自动上线。
 
@@ -212,57 +217,57 @@ sh ./install.sh --render-only /tmp/tcp-render
 ```bash
 sudo XT_LATERAL_ENABLED=1 \
      XT_LATERAL_LISTEN=0.0.0.0:27902 \
-     XT_BUILDER_GO_BIN=/usr/local/go/bin/go \
-     XT_BUILDER_BEACON_SRC=/opt/xuantong/beacon-src/examples/beacon-tcp \
-     XT_BUILDER_TARGET_GO_BIN=/opt/xuantong/go1.20/bin/go \
      sh ./install.sh
 ```
+
+> 载荷生成参数（`builder.*`）与横向链路开关**无关**：安装器已用包内
+> `beacons/beacon-tcp` 预填 `beacon_src`、自动探测 Go 填 `go_bin`；只在需要自定义
+> Go 工具链（如 Win7 的 go 1.20）时才用 `XT_BUILDER_GO_BIN` /
+> `XT_BUILDER_TARGET_GO_BIN` 覆盖。
 
 已经装好的节点：编辑 `<安装目录>/tcp.json` 的 `lateral` 段（`enabled: true` 并填好
 `listen` / `public_host` / `builder.*`），然后 `systemctl restart xuantong-tcp-listener`。
 
 要点：
 
-- 启用后节点声明 `lateral_v1` + `builder_v1`；横向叶子载荷**必须由本节点编译**
-  （需要 Go 工具链 + beacon 源码树，缺任一项时「创建链路」返回可读原因）；
+- 启用后节点声明 `lateral_v1`（`builder_v1` 常驻，不随开关变化）；横向叶子载荷
+  **必须由本节点编译**（需要 Go 工具链 + 包内自带的 beacon 源码树，缺任一项时
+  「创建链路」返回可读原因）；
 - `lateral.route` 与 `lateral.node_secret` 首启自动生成并落盘，**不要手工改**：
   路由变了父级手里的中继地址会失效，秘密变了所有未撤销链路会失效；
 - 中继端口需对父级后门可达；`lateral.public_host` 填父级能访问到的地址。
 
 ---
 
-## 8. 可选能力：载荷生成 / payload 下载服务（按需配置）
+## 8. 可选能力：载荷生成 / payload 下载服务（开箱可用）
 
 本节点能把后门载荷**现场编译**并投放：
 
 - **控制台 `payload <端口>`**（CS Scripted Web Delivery 风格）：在节点控制台执行后，
   节点临时开放一个 HTTP 下载端口，返回 PowerShell 上线指令；支持多端口并存、
   `payload list` / `status` / `stop [端口]` / `rebuild`。端口不持久化，用完即关。
-- **`implant.menu` / `implant.generate`**（master 载荷生成页）：横向叶子载荷与常规
-  后门载荷的生成入口（启用横向链路后可用）。
+- **`implant.menu` / `implant.generate`**（master 载荷生成页）：常规后门载荷、
+  横向叶子载荷，以及进程注入（0xB4）/ 进程克隆（0xA3）使用的
+  `windows_shellcode` 注入载荷的生成入口。**常驻可用，不依赖横向链路开关**。
 
-两者共用 `tcp.json` 的 `lateral.builder` 编译配置，需要：
+两者共用 `tcp.json` 的 `lateral.builder` 编译配置，**安装包已把参数配好**：
 
-1. **Go 工具链**：`builder.go_bin`（建议绝对路径；Windows 7 目标另需 `target_go_bin` 的 go 1.20）；
-2. **beacon 源码树**：`builder.beacon_src` 指向可独立 `go build` 的 beacon-tcp 源码目录
-   （必须同时具备它 replace 的 `tcpproto` 模块，保持 SDK 的目录相对关系）；
-3. 编译工作目录：`builder.work_dir`（缺省自动落在 `beacon_src` 同级 `build/`；systemd
-   环境没有 `HOME`，节点会自动把 `GOCACHE`/`GOPATH` 补到该目录下）。
+1. **配套后门源码树**：包内自带 `beacons/beacon-tcp`（含其 replace 的
+   `beacons/tcpproto`），安装时整棵复制到 `<安装目录>/beacons/`，并预填
+   `builder.beacon_src=<安装目录>/beacons/beacon-tcp`——**不需要再单独放 SDK 源码**；
+2. **Go 工具链**：安装器自动探测系统 `go` 并填 `builder.go_bin`（探测不到则留空，
+   编辑 `tcp.json` 指定绝对路径后重启即可）；Windows 7 目标另需
+   `builder.target_go_bin` 指向 go 1.20（Go 1.21 起不支持 Win7）；
+3. **编译工作目录**：`builder.work_dir` 缺省 `<安装目录>/build`（systemd 环境没有
+   `HOME`，节点会自动把 `GOCACHE`/`GOPATH` 补到该目录下）。
 
-> `payload` 命令与横向链路开关**相互独立**：横向链路关闭时，只要 builder 配置齐全，
-> payload 下载服务同样可用。
+安装完成后，第三方使用者只要在 master「载荷生成」页选择目标系统/架构与载荷类型
+即可直接生成；注入/克隆（`host.inject` / `host.clone`）也走同一条生成链路
+（master 现场调 `GeneratePayload(windows_shellcode)`，产物直推文件节点）。
 
-SDK 源码（`beacon_src` 所需的 beacon 示例与 `tcpproto` 模块）不随本安装包分发，
-需要时从玄同平台交付包的 `SDK.zip` 解压到目标机，例如：
-
-```text
-/opt/xuantong/sdk/
-├── examples/beacon-tcp/     <- builder.beacon_src 指这里
-└── tcpproto/                <- 被 beacon-tcp 的 go.mod replace 引用
-```
-
-然后设置 `tcp.json` 的 `lateral.builder.beacon_src=/opt/xuantong/sdk/examples/beacon-tcp`
-并重启节点。`payload` 的载荷只驻留内存、不落盘，命令输出与日志都不含 PSK。
+> 需要自定义后门源码或工具链时才用 `XT_BUILDER_BEACON_SRC` / `builder.beacon_src`
+> 覆盖（源码树必须自带 `go.mod` 与被它 replace 的 `tcpproto` 模块）。
+> `payload` 的载荷只驻留内存、不落盘，命令输出与日志都不含 PSK。
 
 ---
 

@@ -36,12 +36,7 @@ func TestCapabilityManifest(t *testing.T) {
 		}
 	}
 	// fail-closed：未实现的能力绝不声明。
-	//
-	// host.file.upload / host.file.download 不在此列：节点对 0xA5/0xA6 与
-	// 0xA8 一样只做不透明中转，后门侧已实现（见 beacon-tcp/deliver.go），
-	// master 下发前会逐项校验主机 caps 与 file_node 路由。
 	forbidden := []string{
-		"implant.menu", "implant.generate",
 		"host.terminal.open", "host.terminal.relay.open",
 		"host.lateral.list", "host.lateral.create", "host.lateral.exec",
 		"host.exit", "host.settime",
@@ -50,6 +45,11 @@ func TestCapabilityManifest(t *testing.T) {
 		if got[id] {
 			t.Fatalf("清单声明了未实现的操作：%s", id)
 		}
+	}
+	// 载荷生成常驻声明（与横向链路开关解耦）：注入/克隆编排按 windows_shellcode
+	// 调 GeneratePayload，未启用横向时也必须能用；不可用时由菜单返回可读原因。
+	if !got["implant.menu"] || !got["implant.generate"] {
+		t.Fatal("Builder 常驻实现，必须声明 implant.menu / implant.generate")
 	}
 	if !got["plugin.load"] || !got["worker.console.exec"] || !got["host.command"] {
 		t.Fatal("已实现的能力必须声明（plugin.load / worker.console.exec / host.command）")
@@ -122,7 +122,13 @@ func TestAssemblyPassesSDKGates(t *testing.T) {
 		Protocol:   protocolID,
 		Listen:     "127.0.0.1:0",
 		PublicAddr: "127.0.0.1:27901",
-		Features:   []string{workersdk.FeatureConsoleV1, workersdk.FeatureHostCommandV1},
+		Features: []string{
+			workersdk.FeatureConsoleV1,
+			workersdk.FeatureHostCommandV1,
+			// Builder 常驻实现：即便不启用横向链路也必须声明 builder_v1
+			// （注入/克隆编排要用 GeneratePayload）。
+			workersdk.FeatureBuilderV1,
+		},
 		Capability: buildCapability(false),
 	}
 	srv, cfg, err := listenerworker.New(svc, opts)
@@ -145,9 +151,10 @@ func TestAssemblyRejectsUndeclaredCapability(t *testing.T) {
 	onlineHost(t, led, "h1")
 	svc := &service{led: led, sdkConfigPath: filepath.Join(dir, "listener_sdk.json")}
 
-	// implant.generate 由 Builder 能力 gate 住：本节点没有 Builder，声明它必被拒绝。
+	// 横向操作由 LateralProvider 能力 gate 住：基础服务没有实现横向接口，
+	// 声明 host.lateral.list 必被拒绝。
 	bad := buildCapability(false)
-	op := *workersdk.BuiltinOperation(workersdk.CapKindListener, "implant.generate")
+	op := *workersdk.BuiltinOperation(workersdk.CapKindListener, "host.lateral.list")
 	bad.Operations = append(bad.Operations, op)
 
 	_, _, err := listenerworker.New(svc, listenerworker.Options{
@@ -155,7 +162,11 @@ func TestAssemblyRejectsUndeclaredCapability(t *testing.T) {
 		Protocol:   protocolID,
 		Listen:     "127.0.0.1:0",
 		PublicAddr: "127.0.0.1:27901",
-		Features:   []string{workersdk.FeatureConsoleV1, workersdk.FeatureHostCommandV1},
+		Features: []string{
+			workersdk.FeatureConsoleV1,
+			workersdk.FeatureHostCommandV1,
+			workersdk.FeatureBuilderV1,
+		},
 		Capability: bad,
 	})
 	if err == nil {

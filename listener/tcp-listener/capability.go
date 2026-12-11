@@ -82,20 +82,27 @@ var baseOps = []string{
 	"host.clone",
 	"proxy.forward.create",
 	"worker.console.exec",
+	// 载荷生成（implant.menu / implant.generate）**不依赖横向链路开关**：
+	// Builder 由节点常驻实现，菜单在工具链/源码树不可用时返回 available=false
+	// + 可读原因（与平台内置监听器一致）。master 的注入（0xB4）与克隆（0xA3）
+	// 编排按 windows_shellcode 调 GeneratePayload，因此未启用横向链路的节点也
+	// 必须能生成载荷，否则 host.inject / host.clone 就是「点得动但必然失败」的
+	// 入口（声明与实现不一致）。
+	"implant.menu",
+	"implant.generate",
 }
 
 // lateralOps 是启用横向链路时追加的操作。
 //
 // 只声明真正实现的那几条：一键横向投递（host.lateral.exec）依赖 0xB8 的
 // 自动投递，本节点未实现，不声明——声明了就是给操作员一个必然失败的入口。
+// 载荷生成（implant.*）不在这里：它始终声明（见 baseOps 注释）。
 var lateralOps = []string{
 	"host.lateral.list",
 	"host.lateral.create",
 	"host.lateral.start",
 	"host.lateral.close",
 	"host.lateral.remove",
-	"implant.menu",
-	"implant.generate",
 }
 
 // buildCapability 组装 xt-caps/v1 完整清单。
