@@ -33,6 +33,12 @@
 - `packaging/package.sh` 打包时校验/收录 `beacons/`，并在打包前做敏感信息
   硬校验（包内不得出现接入密钥、PSK、私钥或数据库文件）。
 
+### Fixed
+
+- **Windows 上打出的安装包中 `xt-listener` 丢失执行位**：Git for Windows 的
+  `chmod` 不对 ELF 生效，打包改为两步 tar（二进制单独以 `--mode=0755` 追加），
+  任何平台打出的包解出来二进制都可直接执行。
+
 ### 校验
 
 - `gofmt -l .` 无输出；`go vet ./...`、`go test ./...` 全绿（含随仓库源码树的

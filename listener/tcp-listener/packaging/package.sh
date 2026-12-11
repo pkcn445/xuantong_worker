@@ -182,7 +182,19 @@ render_readme > "$PKG_DIR/README.md"
 
 echo "==> 打包"
 mkdir -p "$OUT_DIR"
-tar -czf "$TARBALL" -C "$OUT_DIR" "$PKG_NAME"
+# Git for Windows 的 chmod 无法给 ELF 置执行位（MSYS 按文件类型判定权限），
+# 直接 tar 会出现「包解出来 xt-listener 不可执行」。分两步打 tar：普通文件正常
+# 收录，二进制单独以 --mode=0755 追加，保证任何平台打出的包权限一致。
+STAGE_TAR="$OUT_DIR/.tcp-listener-stage.tar"
+rm -f "$STAGE_TAR" "$TARBALL"
+tar -cf "$STAGE_TAR" -C "$OUT_DIR" \
+    --exclude="$PKG_NAME/$BIN_FILE" --owner=0 --group=0 --numeric-owner \
+    "$PKG_NAME"
+tar -rf "$STAGE_TAR" -C "$OUT_DIR" \
+    --mode=0755 --owner=0 --group=0 --numeric-owner \
+    "$PKG_NAME/$BIN_FILE"
+gzip -cn "$STAGE_TAR" > "$TARBALL"
+rm -f "$STAGE_TAR"
 rm -rf "$PKG_DIR"
 
 (
