@@ -15,6 +15,13 @@ Builder 回调让 master 直接生成 14 种哥斯拉马 + 6 种冰蝎马 + 4 �
 `bh`（冰蝎：生成马 / 接管 / 文件读写）与 `xtcli`（玄同：独立调试/验证）。三者都能独立运行，
 也是引擎行为的手工验证入口。
 
+## 安装包（xt-package/1）
+
+发布资产 `listener_webshell-v<版本>-linux-amd64.tar.gz` 见 release
+[`listener_webshell`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_webshell)：
+包内是 linux/amd64 节点二进制、systemd 单元模板、`install.sh` 与安装说明；安装参数、目录布局
+与升级/回滚步骤见包内 `README.md`。
+
 ## 0. 目录与 SDK 的关系
 
 本目录是 `xuantong_worker` 仓库里的一个**监听器节点实现**（仓库约定 `listener/<worker-name>/`）：
