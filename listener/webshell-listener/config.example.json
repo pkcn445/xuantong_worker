@@ -1,0 +1,9 @@
+{
+  "name": "webshell-listener",
+  "rpc_listen": "127.0.0.1:7970",
+  "rpc_addr": "",
+  "public_addr": "",
+  "keys": {
+    "access_key": ""
+  }
+}

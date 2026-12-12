@@ -27,6 +27,21 @@ bin/
 .env
 .env.*
 SDK
-# �ڵ��ֳ����뻺�棨����/���ر���ȱʡ���� beacon_src ͬ�� build/��
+
+# 本机构建缓存（Go build cache / 临时目录）
+.gocache/
+.gotmp/
+
+# 节点现场编译缓存（测试/本地编译缺省落在 beacon_src 同级 build/）
 listener/tcp-listener/beacons/build/
 listener/tcp-listener/build/
+
+# webshell-listener 本地构建产物与运行时数据（hosts.json 含主机凭据，0600）
+listener/webshell-listener/node-data/
+listener/webshell-listener/listener.json
+listener/webshell-listener/webshell-listener
+listener/webshell-listener/gzl
+listener/webshell-listener/bh
+listener/webshell-listener/fsctl
+listener/webshell-listener/relaycli
+listener/webshell-listener/nodecli
