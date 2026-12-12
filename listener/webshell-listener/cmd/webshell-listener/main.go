@@ -27,6 +27,10 @@ import (
 	_ "xuantong/webshelllistener/engines/xt"       // 注册 xuantong_webshell 引擎
 )
 
+// version 由发布打包脚本通过 `-ldflags -X main.version=<VERSION>` 注入；
+// 本地直接 go build 时为空字符串，节点会回落到 SDK 默认版本（workersdk.Version）。
+var version string
+
 func main() {
 	dataDir := os.Getenv("GZL_DATA")
 	if dataDir == "" {
@@ -51,6 +55,7 @@ func main() {
 	err = listenerworker.RunCLI(context.Background(), node, listenerworker.Options{
 		Name:     "webshell-listener",
 		Protocol: "webshell/v1",
+		Version:  version,
 		// meta_json.public_addr 是必填项：webshell 节点没有「后门回连地址」，
 		// 这里填本节点 gRPC 的可达地址（master 只展示、不解析）。
 		PublicAddr: pubAddr,

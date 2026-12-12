@@ -136,3 +136,15 @@ func TestEncodeDecodeReq(t *testing.T) {
 		t.Fatalf("请求应保留版本标记与 op（加密前）: %q", plain)
 	}
 }
+
+// TestClientToken 校验动态查杀防护令牌的派生（与四种载荷逐字节一致）。
+func TestClientToken(t *testing.T) {
+	const want = "690645b9e8adcc81a0fde5d9c166257e"
+	tok := ClientToken(testKey)
+	if tok != want {
+		t.Fatalf("ClientToken(%q) = %q, want %q", testKey, tok, want)
+	}
+	if len(tok) != 32 || strings.ToLower(tok) != tok {
+		t.Fatalf("令牌应为 32 位小写十六进制：%q", tok)
+	}
+}

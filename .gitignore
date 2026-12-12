@@ -27,6 +27,7 @@ bin/
 .env
 .env.*
 SDK
+.build
 
 # 本机构建缓存（Go build cache / 临时目录）
 .gocache/

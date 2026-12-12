@@ -40,7 +40,8 @@ Builder 回调让 master 直接生成 14 种哥斯拉马 + 6 种冰蝎马 + 4 �
 - 与实现强耦合的资产**随实现提交**：三个引擎的加密器/载荷模板与二进制载荷已内嵌
   （`engines/godzilla/assets/`、`engines/behinder/payload/assets/`、`engines/xt/payload/assets/`），
   构建不需要外部 jar；哥斯拉线协议说明见 [`docs/godzilla-protocol.md`](docs/godzilla-protocol.md)，
-  玄同引擎的流量形态与线格式见 [`docs/xuantong-webshell.md`](docs/xuantong-webshell.md)。
+  玄同引擎的流量形态与线格式见 [`docs/xuantong-webshell.md`](docs/xuantong-webshell.md)，
+  静态免杀与反动态查杀的测试经验见 [`docs/evasion-and-detection.md`](docs/evasion-and-detection.md)。
   没有配套的独立 Go 模块（不像 `tcp-listener` 的 `beacons/`），整棵树就是一个模块。
 - **开发期参考材料不随仓库提交**：`godzilla.jar`、反编译工程（`godzilla/decompiled`、
   `jar_extract`）、冰蝎客户端（`Behinder_v4.1.t00ls`）与 JDK 工具链留在开发工作区，
@@ -372,6 +373,7 @@ webshell-listener/
 ├── tools/javaref/AesRef.java JDK 参考实现（交叉校验 AES 密文）
 ├── docs/godzilla-protocol.md 哥斯拉线协议说明（引擎实现依据）
 ├── docs/xuantong-webshell.md 玄同引擎：LLM 对话流量伪装、线格式、实测记录
+├── docs/evasion-and-detection.md 免杀与对抗测试记录（河马 / D盾 / 动态查杀）
 ├── config.example.json      无密钥配置模板
 ├── node-data/               运行时数据（首启生成，不提交）：config.json、key.txt、hosts.json、tasks.json、filenodes.json
 ├── DESIGN.md                分层与设计

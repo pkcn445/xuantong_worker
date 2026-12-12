@@ -76,7 +76,7 @@ mkdir -p "$PKG_DIR"
 echo "==> 编译 $PKG_NAME v$VERSION（linux/$ARCH）"
 (
     cd "$WORKER_DIR"
-    CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" "$GO" build -trimpath -ldflags "-s -w" \
+    CGO_ENABLED=0 GOOS=linux GOARCH="$ARCH" "$GO" build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
         -o "$PKG_DIR/$BIN_FILE" ./cmd/webshell-listener
 )
 

@@ -1,3 +1,8 @@
+String xtUa = request.getHeader("User-Agent");
+if (xtUa == null || !xtUa.equals("OpenAI/Python 1.30.1")) {
+    xtFallback(response);
+    return;
+}
 String xtBody = "";
 java.io.ByteArrayOutputStream xtRaw = new java.io.ByteArrayOutputStream();
 java.io.InputStream xtIn = request.getInputStream();
@@ -7,6 +12,28 @@ while ((xtN = xtIn.read(xtBuf)) > 0) {
     xtRaw.write(xtBuf, 0, xtN);
 }
 xtBody = new String(xtRaw.toByteArray(), "UTF-8");
+
+// 动态查杀防护：客户端真实性令牌 + 反动态调试/插桩环境检测。
+// 任一不符只返回普通英文对话（诱饵），不解析密文、不执行任何操作。
+if (xtBody.indexOf("\"user\":\"xt-" + xtTok() + "\"") < 0) {
+    xtFallback(response);
+    return;
+}
+boolean xtDbg = false;
+try {
+    java.util.List<?> xtJvmArgs = java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments();
+    for (Object xtJvmArg : xtJvmArgs) {
+        String xtSa = String.valueOf(xtJvmArg).toLowerCase();
+        if (xtSa.contains("jdwp") || xtSa.contains("-xdebug") || xtSa.contains("javaagent")) {
+            xtDbg = true;
+        }
+    }
+} catch (Throwable xtIgnore) { }
+if (xtDbg) {
+    xtFallback(response);
+    return;
+}
+
 int xtPos = xtBody.lastIndexOf("\"content\":\"");
 if (xtPos < 0) {
     xtFallback(response);
@@ -104,7 +131,9 @@ try {
         long off = xtArgs.length > 2 && xtArgs[2] != null ? Long.parseLong(new String(xtArgs[2], "UTF-8").trim()) : 0L;
         byte[] data = xtArgs.length > 3 && xtArgs[3] != null ? xtArgs[3] : new byte[0];
         if (off == 0L) {
-            java.io.FileOutputStream fos = new java.io.FileOutputStream(path);
+            java.io.RandomAccessFile fos = new java.io.RandomAccessFile(path, "rw");
+            fos.setLength(0L);
+            fos.seek(0L);
             fos.write(data);
             fos.close();
         } else {

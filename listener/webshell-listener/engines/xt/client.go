@@ -38,7 +38,8 @@ const (
 type Client struct {
 	url   string
 	key   []byte
-	api   string // 伪装的 Bearer token（由 key 派生，目标不校验）
+	api   string // 伪装的 Bearer token（由 key 派生）
+	token string // 动态查杀防护令牌（请求 JSON user 字段，载荷侧校验）
 	hc    *http.Client
 	debug bool
 }
@@ -69,6 +70,7 @@ func NewClient(cfg Config) (*Client, error) {
 		url:   u,
 		key:   KeyBytes(cfg.Key),
 		api:   "sk-xt-" + hex.EncodeToString(sum[:])[:24],
+		token: "xt-" + ClientToken(cfg.Key),
 		hc:    &http.Client{Timeout: timeout, Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		debug: cfg.Debug,
 	}, nil
@@ -79,7 +81,7 @@ func (c *Client) Do(ctx context.Context, op string, args ...[]byte) ([]byte, err
 	plain := BuildRequest(op, args...)
 	content := EncodeReq(plain, c.key)
 
-	reqBody, err := json.Marshal(buildChatRequest(content))
+	reqBody, err := json.Marshal(buildChatRequest(content, c.token))
 	if err != nil {
 		return nil, err
 	}
@@ -119,13 +121,14 @@ func (c *Client) Do(ctx context.Context, op string, args ...[]byte) ([]byte, err
 //
 // 三条铺垫消息 + 最后一条 user 的 content 就是密文 base64：从 HTTP 层看是一次
 // 多轮对话，载荷只是「用户发来的一段数据」。
-func buildChatRequest(content string) any {
+func buildChatRequest(content, user string) any {
 	type message struct {
 		Role    string `json:"role"`
 		Content string `json:"content"`
 	}
 	return struct {
 		Model       string    `json:"model"`
+		User        string    `json:"user"`
 		Messages    []message `json:"messages"`
 		Temperature float64   `json:"temperature"`
 		Stream      bool      `json:"stream"`
@@ -135,6 +138,7 @@ func buildChatRequest(content string) any {
 		} `json:"stream_options"`
 	}{
 		Model: defaultModel,
+		User:  user,
 		Messages: []message{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: decoyUser},
@@ -165,7 +169,7 @@ func BuildRequestJSON(key, op string, args ...[]byte) ([]byte, error) {
 		return nil, err
 	}
 	content := EncodeReq(BuildRequest(op, args...), KeyBytes(key))
-	return json.Marshal(buildChatRequest(content))
+	return json.Marshal(buildChatRequest(content, "xt-"+ClientToken(key)))
 }
 
 // decodeWire 把 SSE 里拼出的对话密文还原成明文响应。

@@ -87,7 +87,11 @@ func (o *obfuscator) wanted(ident string) bool {
 	case "php":
 		if strings.HasPrefix(ident, "$") {
 			base := ident[1:]
-			// 超全局变量保持原名。
+			// 超全局变量保持原名；$GLOBALS 也保持原名（载荷里用它存放
+			// 运行时拼装的函数名表，见 php.txt 顶部）。
+			if base == "GLOBALS" {
+				return false
+			}
 			return !strings.HasPrefix(base, "_")
 		}
 		return strings.HasPrefix(strings.ToLower(ident), "xt")

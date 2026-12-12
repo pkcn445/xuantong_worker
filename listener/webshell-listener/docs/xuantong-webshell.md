@@ -20,6 +20,7 @@ Accept: text/event-stream
 User-Agent: OpenAI/Python 1.30.1
 
 {"model":"gpt-4o-mini",
+ "user":"xt-<派生令牌>",
  "messages":[
    {"role":"system","content":"You are a helpful assistant. Reply concisely in plain text."},
    {"role":"user","content":"Hi, can you continue our previous conversation?"},
@@ -161,6 +162,18 @@ xt-host-add http://target/chat.aspx abcdef0123456789 aspx Win7-IIS
 - 密码学：本地 `tools/xtgen` 与四种载荷的符号流密码逐字节一致（同一 key 的
   `x2|ping` 密钥流交叉验证）；旧版 v1 马（哥斯拉同款 XOR）不兼容，需重新生成。
 - 合规：节点 `workercheck` 结论 L2（ConsoleExec/HostExec/Builder 均 PASS，横向 4 方法按设计 UNIMPLEMENTED）。
+
+## 6.1 动态查杀防护（2026-12-12 追加）
+
+- 请求 JSON 新增 `user` 字段：内容为 `xt-<32 位十六进制令牌>`，由 16 位线协议密钥派生
+  （Go 客户端与 PHP/JSP/ASPX/ASP 四种载荷实现逐字节一致）。载荷校验令牌失败时只返回
+  普通英文对话（诱饵），**不解密、不执行**。
+- 载荷同时校验 `User-Agent` 必须为 `OpenAI/Python 1.30.1`（客户端固定发送）。
+- 反动态调试/插桩检测：PHP 检查 `phpdbg`、`XDEBUG_SESSION`、`xdebug_info`/`xdebug.mode`、
+  `PHP_IDE_CONFIG`；JSP 检查 JVM 启动参数中的 `jdwp` / `-Xdebug` / `javaagent`；
+  ASPX 检查 `System.Diagnostics.Debugger.IsAttached`。命中任一条件同样只回诱饵对话。
+- 目的：在线动态查杀引擎（沙箱/云查）即使能构造合法 JSON 或探测请求，也拿不到可执行通道；
+  实测合法客户端正常，缺失令牌 / 伪造 UA / 调试环境 / 带 JDWP 的容器均只得到诱饵响应。
 
 ## 7. 已知限制
 

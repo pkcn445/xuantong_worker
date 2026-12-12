@@ -6,7 +6,9 @@ package xt
 //	       Content-Type: application/json
 //	       Authorization: Bearer sk-xt-<key16 派生>
 //	       Accept: text/event-stream
-//	       {"model":"gpt-4o-mini","messages":[{"role":"system",...},
+//	       User-Agent: OpenAI/Python 1.30.1
+//	       {"model":"gpt-4o-mini","user":"xt-<key16 派生令牌>",
+//	        "messages":[{"role":"system",...},
 //	        {"role":"user","content":"<base64(crypt(明文))>"}],"stream":true,...}
 //
 //	响应： Content-Type: text/event-stream
@@ -38,6 +40,7 @@ package xt
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -77,6 +80,20 @@ func KeyBytes(key string) []byte {
 	out := make([]byte, KeyLen)
 	copy(out, k)
 	return out
+}
+
+// ClientToken 由 16 位密钥派生 32 位小写十六进制客户端令牌。
+//
+// 客户端把它放在请求 JSON 的 user 字段里，载荷侧做同一派生并比对：不知道密钥的
+// 在线动态查杀引擎即使能构造合法 JSON/请求头，也过不了这一关，只会拿到诱饵对话。
+// 与四种载荷（PHP/JSP/ASPX/ASP）中的派生实现逐字节一致。
+func ClientToken(key string) string {
+	k := KeyBytes(key)
+	var out [KeyLen]byte
+	for i := 0; i < KeyLen; i++ {
+		out[i] = k[(i*7+3)&(KeyLen-1)] ^ byte((i*13+90)&0xff)
+	}
+	return hex.EncodeToString(out[:])
 }
 
 // b64Alphabet 是符号流密码使用的字符表（与 base64 标准表一致）。

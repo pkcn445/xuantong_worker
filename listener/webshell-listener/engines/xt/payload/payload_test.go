@@ -88,6 +88,48 @@ func TestLexVBStrings(t *testing.T) {
 	}
 }
 
+// TestRenderNoStaticScannerTokens 守护 D盾/河马 静态查杀的命中 token：
+// 生成物里不得再出现这些明文函数名/类名（2026-12-12 规避优化回归）。
+func TestRenderNoStaticScannerTokens(t *testing.T) {
+	cases := map[string][]string{
+		"php": {
+			"php_uname(", "shell_exec(", "opendir(", "readdir(", "closedir(",
+			"filesize(", "filemtime(", "fileperms(", "is_dir(", "getcwd(",
+			"chdir(", "file_exists(", "mkdir(", "rmdir(", "rename(", "unlink(",
+		},
+		"jsp":  {"FileOutputStream"},
+		"aspx": {"ProcessStartInfo", "Process.Start", "System.Diagnostics.Process"},
+		"asp":  {"GetFolder", "SubFolders"},
+	}
+	for lang, bads := range cases {
+		sh, err := Render(lang, testKey, 2024)
+		if err != nil {
+			t.Fatalf("%s: %v", lang, err)
+		}
+		all := sh.Body + sh.Decl + sh.Main
+		for _, bad := range bads {
+			if strings.Contains(all, bad) {
+				t.Fatalf("%s 产物仍含静态查杀特征 %q", lang, bad)
+			}
+		}
+	}
+}
+
+// TestRenderPHPDynamicFuncTable 断言 PHP 载荷用 $GLOBALS 运行时函数表，
+// 且表项由拆分的字符串拼装、生成物中没有明文函数名。
+func TestRenderPHPDynamicFuncTable(t *testing.T) {
+	sh, err := Render("php", testKey, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sh.Body, "$GLOBALS") {
+		t.Fatal("PHP 产物应保留 $GLOBALS 变量函数表")
+	}
+	if strings.Contains(sh.Body, "php_uname(") {
+		t.Fatal("PHP 产物不应含明文 php_uname(")
+	}
+}
+
 func TestLexCLikeCommentsAndStrings(t *testing.T) {
 	src := "String a = \"x\\\"y\"; // c\nint b = 1; /* z */"
 	toks := lexCLike(src, false)

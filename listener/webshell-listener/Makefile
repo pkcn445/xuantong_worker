@@ -3,6 +3,7 @@
 # 前置：SDK 已放到仓库根的 sdk/（见 README §0；仓库 .gitignore 已忽略 /sdk/）。
 GO ?= go
 BIN ?= webshell-listener
+VERSION := $(shell tr -d ' \t\r\n' < VERSION)
 
 .PHONY: all fmt vet test check build build-linux cli package clean
 
@@ -21,14 +22,14 @@ test:
 
 check: fmt vet test
 
-# 本机节点二进制
+# 本机节点二进制（版本号注入，与 VERSION 一致）
 build:
-	$(GO) build -o $(BIN) ./cmd/webshell-listener
+	$(GO) build -ldflags "-X main.version=$(VERSION)" -o $(BIN) ./cmd/webshell-listener
 
 # Linux/amd64 节点二进制（部署到跳板/Linux 用）
 build-linux:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
-		$(GO) build -trimpath -ldflags "-s -w" -o $(BIN) ./cmd/webshell-listener
+		$(GO) build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(BIN) ./cmd/webshell-listener
 
 # 引擎 CLI（哥斯拉 / 冰蝎 / 联调工具）
 cli:

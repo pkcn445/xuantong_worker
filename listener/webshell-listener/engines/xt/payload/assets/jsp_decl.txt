@@ -122,3 +122,15 @@ static String xtPerm(java.io.File f) {
     }
     return p;
 }
+
+// 动态查杀防护令牌：由 16 位密钥派生 32 位小写十六进制（与 Go 客户端/al 载荷一致）。
+static String xtTok() {
+    StringBuilder o = new StringBuilder();
+    for (int i = 0; i < 16; i++) {
+        int b = (int) XTK.charAt((i * 7 + 3) & 15) ^ ((i * 13 + 90) & 255);
+        String h = Integer.toHexString(b & 255);
+        if (h.length() == 1) { h = "0" + h; }
+        o.append(h);
+    }
+    return o.toString();
+}
