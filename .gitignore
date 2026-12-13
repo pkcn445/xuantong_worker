@@ -28,6 +28,7 @@ bin/
 .env.*
 SDK
 .build
+docs
 
 # 本机构建缓存（Go build cache / 临时目录）
 .gocache/
@@ -46,3 +47,10 @@ listener/webshell-listener/bh
 listener/webshell-listener/fsctl
 listener/webshell-listener/relaycli
 listener/webshell-listener/nodecli
+
+# 本次 360 规则/免杀分析产生的临时文件（特征库、原始样本、解码结果与脚本，不入库）
+temp/
+
+# 配套工具的可复现构建产物（用 tools/stage1/build_stage1.sh 现场生成）
+listener/tcp-listener/tools/stage1/stage1.bin
+listener/tcp-listener/tools/stage1/stage1.hex

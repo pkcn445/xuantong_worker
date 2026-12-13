@@ -3,10 +3,21 @@ package main
 import (
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"xuantong/tcpproto"
 )
+
+// taskBusy 是「正在执行的任务数」。
+//
+// 睡眠混淆会挂起进程内所有其它线程；任务执行期间若挂起它们，除了拖慢任务，
+// 还会让任务里新起的 Go 线程（HTTP 下载、注入链路等）在映像被加密的窗口里
+// 执行代码，风险高。睡眠混淆据此在任务执行期间自动降级为普通睡眠。
+var taskBusy atomic.Int32
+
+// taskInFlight 报告是否有任务正在执行。
+func taskInFlight() bool { return taskBusy.Load() > 0 }
 
 // 任务执行单元的护栏。
 const (
@@ -67,7 +78,9 @@ func (e *executor) dispatch(t *tcpproto.Task) {
 	e.mu.Lock()
 	e.dispatched++
 	e.mu.Unlock()
+	taskBusy.Add(1)
 	go func() {
+		defer taskBusy.Add(-1)
 		res := e.b.execute(*t)
 		e.push(pendingResult{
 			res:      res,

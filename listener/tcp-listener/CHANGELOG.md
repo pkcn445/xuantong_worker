@@ -3,6 +3,40 @@
 本文件记录本节点对外版本的变化。RPC 契约版本见 SDK 的 `xt-worker-contract/v1`
 （未变）；本节点自声明的协议标识是 `tcp/v1`，线协议版本见 `tcpproto`。
 
+## [1.8.2]
+
+### Changed
+
+- **生成的 Windows 载荷默认无控制台窗口**：编译 Windows 目标时追加
+  `-H=windowsgui`（PE 子系统 = GUI），trojan、横向叶子、注入/克隆载荷启动时
+  不再创建黑色控制台窗口；新增编译选项 `console`（默认不选，仅调试用）可保留
+  控制台窗口。隐藏方式改为**编译期 PE 子系统切换**，运行期不调用
+  `ShowWindow` / `SetWindowPos` / 窗口枚举等容易被 HIPS 命中的“隐藏窗口”手法。
+- 后门模板补齐无窗口细节：新增 `hideConsoleWindow()`（GUI 构建下空转，仅控制台
+  调试版脱离控制台；可用 `XT_KEEP_CONSOLE=1` 保留）与 `hideChildCommand()`
+  （`CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW/SW_HIDE`），统一覆盖命令执行、
+  终端、插件执行、插件子进程的所有 Windows 子进程创建点，避免 GUI 宿主下
+  子进程弹出控制台窗口。
+
+### Fixed
+
+- 修复“生成的后门双击/投放后弹黑色控制台窗口”的问题；同时避免为隐藏窗口引入
+  运行期可疑 API（改为编译期子系统 + 子进程创建属性）。
+- 修复 **Win7 + 睡眠混淆偶发 0xC0000005 / 整进程冻结**：掩码线程改为
+  **挂起创建**，在规划加密范围之前先把它的 TEB/线程栈纳入排除范围。Win7 上
+  线程创建可能复用既有已提交内存，旧实现（先规划后创建）会把掩码线程自己的
+  栈/TEB 加进加密列表，机器码一执行就崩溃或挂死；触发点常见于掉线重连后的
+  第一次混淆。
+
+### 校验
+
+- 新增用例：`buildLDFlags`（Windows 默认 GUI、console 选项例外）、
+  `TestCompileWindowsSubsystem`（真实编译并解析 PE 子系统 = 2；console 选项 = 3）、
+  `TestBuilderMenuConsoleOption`（菜单新增选项状态）。
+- 实测：生成的 trojan PE 子系统 = GUI；Win7 / Win10+360 上运行无窗口、无
+  conhost 子进程，命令通道正常；Win7 与 Win10+360 上 `kick` 掉线后自动重连，
+  重连后的睡眠混淆连续多轮正常（不再崩溃/挂死）。
+
 ## [1.8.1]
 
 ### Added

@@ -1,0 +1,182 @@
+# Beacon 模板加固说明（360 / EDR 行为检测环境）
+
+本目录（`listener/tcp-listener/beacons/beacon-tcp`）的 beacon 模板已针对 360 的
+进程行为 / 内存扫描 / 注入拦截做过两轮加固。第一轮（2026-12-13）解决「子进程与
+命令行特征」；第二轮（2026-12-14）增加**直接系统调用层 + 睡眠混淆（Sleep Mask）**，
+并把注入链路全部改为 Nt 直接调用。文件与 C2 上实际部署验证过的 `beacon-src` 一致。
+
+## 一、改动文件总览
+
+| 文件 | 改动 |
+|---|---|
+| `ntdll_windows_amd64.go`（新增） | 从磁盘干净副本恢复 ntdll（unhook）；解析导出表取 SSN；生成「间接系统调用」跳板（mov r10,rcx / mov eax,SSN / jmp ntdll 的 syscall;ret）；提供 NtOpenProcess/NtOpenThread/NtAllocateVirtualMemory/NtProtectVirtualMemory/NtWrite·ReadVirtualMemory/NtFreeVirtualMemory/NtCreateThreadEx/NtSuspend·ResumeThread/NtDelayExecution/NtQuerySystemInformation/NtQueryInformationProcess/NtSetInformationThread 封装；防调试（ThreadHideFromDebugger / QueryInformationProcess 检测，仅记录） |
+| `sleepmask_windows_amd64.go`（新增） | 睡眠混淆：自定位映像（VirtualQuery 锚点，兼容反射加载）→ 解析节表 → 打开同进程其它线程句柄 → 原生线程执行机器码：**挂起其它线程 → 加密各节 → NtDelayExecution → 解密 → 恢复线程**；**堆加密**：独立 exe/注入进程加密全部私有堆，宿主进程（如 powershell，私有内存 >64MB）只加密敏感字符串（PSK/C2 地址/主机名等）所在页；`sleepContext` 在空闲时启用混淆、任务执行期间自动降级；启动随机延迟；控制台 Ctrl+C 忽略 |
+| `proc_windows.go`（新增） | 进程快照公共实现：**NtQuerySystemInformation 优先**、Toolhelp32 兜底；进程路径/账户/会话读取；模板进程定位；隐藏窗口建进程 |
+| `proc_nt_windows_amd64.go`（新增） | `collectProcessesNt`：直接系统调用取 SYSTEM_PROCESS_INFORMATION 链表（PID/PPID/映像名/会话），无子进程、无 Toolhelp 快照句柄 |
+| `inject_windows_amd64.go`（新增） | 注入原语：OpenProcess/远程分配/写/改保护/远程线程全部走 Nt 直接调用；远程内存先 RW 写入再按节改 RX，不再申请 RWX |
+| `inject_windows_other.go`（新增） | 非 x64 Windows 的 kernel32 兼容实现（只为编译通过） |
+| `stealth_windows_other.go` / `stealth_other.go`（新增） | 非 x64 Windows / 非 Windows 的睡眠与启动兼容实现 |
+| `registry_windows.go`、`registry_other.go` | 注册表读取用 advapi32 API（去掉 `reg.exe` 子进程） |
+| `spawn_windows.go` | 0xA1 无参 `cmd.exe /Q /D` + stdin 送命令 + 隐藏窗口 + 父进程伪造；0xB2 隐藏启动 + 父进程伪造；删除了 wmic/tasklist 兜底 |
+| `hidecmd_windows.go` / `hidecmd_other.go`（新增） | 子进程统一无窗口属性：`hideChildCommand()` = `CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW/SW_HIDE`；覆盖命令执行、终端、插件执行、插件子进程 |
+| `console_windows.go` / `console_other.go`（新增） | `hideConsoleWindow()`：默认 GUI 子系统下空转；控制台调试版脱离控制台（`GetConsoleWindow`+`FreeConsole`，不用窗口隐藏 API；`XT_KEEP_CONSOLE=1` 可保留） |
+| `spawn_other.go` | 非 Windows 的 `/bin/sh -c` 实现 |
+| `procops_windows.go` | 0xAA/0xA3/0xB4 改为调用 `inject_windows_*.go` 的封装（x64 走 Nt 直接调用） |
+| `reflectload_windows.go` | 反射 PE 加载改为 Nt 远程分配/写入/改保护 + NtCreateThreadEx；映射后按节恢复页保护 |
+| `tasks.go` | 进程快照切到原生实现（不再拉 tasklist/wmic）；`collectProcessesWindows` 只调用原生采集 |
+| `executor.go` | 新增 `taskBusy` 计数：任务执行期间睡眠混淆自动降级（避免挂起线程拖慢任务、避免任务新起线程撞上加密窗口） |
+| `client.go` | 空队列休眠与重连退避改为 `sleepContext`（NtDelayExecution / Sleep Mask） |
+| `main.go` | 启动最早期 `hideConsoleWindow()`（无黑窗）；随后 `stealthStart`；首次回连前随机延迟；新增内部自检开关 `-mask-test` |
+| `config.go` | 新增 `disable_sleep_mask`、`sleep_mask_heap`（auto/full/needles/off）、`startup_delay_seconds` 配置项（缺省：混淆开启、堆模式 auto、启动延迟 2s） |
+
+## 二、关键设计点
+
+### 2.1 直接/间接系统调用（绕用户态 hook）
+
+- 磁盘上的 `ntdll.dll` 未被 hook，从中解析每个 `Nt*` 导出的系统调用号（SSN，
+  标准 prologue `4C 8B D1 B8 <u32>`；异常时用 Halo's Gate 按相邻导出反推）。
+- 用干净节数据恢复内存 ntdll 的可执行节（unhook），普通 Win32 调用也回到原始代码。
+- 敏感调用不用 ntdll 函数入口，而是自建跳板：
+  `mov r10, rcx; mov eax, SSN; mov r11, <ntdll 内 syscall;ret 地址>; jmp r11`。
+  syscall 指令仍位于 ntdll（规避「非模块内 syscall」类检测），用户态 hook 完全不执行。
+- 跳板与 Nt 层不可用时全部降级回 kernel32，不影响功能。
+
+### 2.2 睡眠混淆（Sleep Mask）
+
+- **执行模型**：Go 侧准备上下文/句柄/页保护 → `CreateThread(机器码)` →
+  阻塞在 `WaitForSingleObject`；机器码挂起其余线程、加密自身映像与堆、NtDelayExecution、
+  解密、恢复线程后退出。
+  挂起/加密/解密都在裸 Windows 线程里做，加密窗口内不执行任何 Go 代码，
+  避免 Go 堆锁 / GC / 异步抢占在「线程被挂起 + 内存被加密」时死锁或崩溃。
+  `CreateThread` 之后到 `WaitForSingleObject` 之间**不能**有任何 Go 代码动作
+  （日志/文件 I/O/fmt 都会执行 `.text`，会踩进加密窗口——实测会崩）。
+- **掩码线程先挂起创建、再规划加密范围**：Win7 上线程创建可能复用既有已提交
+  内存（TEB/线程栈落在既有私有区域里）。旧实现先规划后创建，掩码线程自己的
+  栈/TEB 会被加进加密列表，机器码一执行就 0xC0000005 或整进程冻结（实测常见于
+  掉线重连后的第一次混淆）。现在 `CREATE_SUSPENDED` 创建 → 排除其 TEB/栈 →
+  规划/加密 → `NtResumeThread` → 立即等待。
+- **映像节范围**：有文件内容的部分（`min(VirtualSize, SizeOfRawData)`）；纯 bss/
+  未初始化零尾跳过。PE 头页单独加密（不能与 `.text` 合并成一段：`VirtualProtect`
+  的“旧保护”取的是整段第一页属性，合并后恢复会把 `.text` 变成不可执行）。
+- **堆加密（第三轮新增）**：
+  - `auto`（缺省）：私有已提交内存 ≤64MB（独立 exe、注入/克隆进程）→ **full**，
+    加密所有私有堆（Go 堆，含堆上的字符串副本）；
+  - `full`：强制全私有堆；`off`：只加密映像节（第一轮行为）；
+  - 私有内存 >64MB（powershell 等宿主进程）→ **needles**：扫描私有内存中
+    PSK、C2 地址、主机名、用户名等敏感字符串，加密命中及相邻页（每轮重扫，
+    覆盖新产生的日志/格式化副本）；
+  - 必须排除：自身映像分配、上下文 arena、机器码页、PEB、各线程 TEB 与线程栈、
+    `KUSER_SHARED_DATA`（0x7FFE0000，内核共享只读页——实测加密它会让掩码线程
+    立刻异常退出）；
+  - 掩码线程在堆范围规划**之后**才创建：它的线程栈是新分配内存，天然不在加密列表里。
+  - 上下文/句柄/范围数组放在独立的 `VirtualAlloc` arena（0x8000），不能放 Go 堆
+    （全堆加密会把它自己加密）。
+- **页保护**用 `PAGE_EXECUTE_READWRITE`（加密期间 `.text` 必须保持可执行），
+  结束后按保存的旧保护恢复。
+- **密钥流**：64 位种子 + 每字节 LCG 推进，加解密同一段机器码（对称可逆）。
+- **可定位反射加载载荷**：`GetModuleHandle(NULL)` 对反射加载的 PE 不适用，
+  用 `VirtualQuery(自身全局变量地址)` 取分配基址再校验 MZ/PE 头。
+- **风险控制**：任务执行期间（`taskBusy>0`）自动退化为普通 NtDelayExecution；
+  任何一步失败回退普通睡眠；可用配置/环境变量关闭（`XT_NO_SLEEP_MASK=1`）。
+- **自检**：`beacon-tcp -mask-test` 会反复「打印标记 → 混淆睡眠」，配合外部
+  `maskscan` 工具可验证睡眠期间映像内读不到标记（见 `tools/maskscan/` 说明与
+  `docs/winapi-sleepmask-hardening-20261214.md`）。
+
+### 2.3 注入链路（0xB4 / 0xA3）
+
+- 所有远程内存操作走 Nt 直接调用：NtOpenProcess / NtAllocateVirtualMemory /
+  NtWriteVirtualMemory / NtProtectVirtualMemory / NtCreateThreadEx；
+  用户态对 VirtualAllocEx/WriteProcessMemory/CreateRemoteThread 的 hook 不再生效。
+- 远程内存先 `PAGE_READWRITE` 写入、再按 PE 节改成 RX/RW/R，避免 RWX 远程分配特征。
+- 克隆（0xA3）仍用挂起进程 + 注入入口线程 + 终止挂起主线程；
+  注入（0xB4）目标建议用后门自己派生的进程（0xB2），父进程/令牌一致、成功率最高。
+
+### 2.4 进程快照（0xA2）
+
+- `NtQuerySystemInformation(SystemProcessInformation)` 直接系统调用：一次拿全
+  PID/PPID/映像名/会话；再按需 OpenProcess 补路径与账户。
+- 不创建 Toolhelp 快照、不拉 wmic/tasklist 子进程（360 强拦截点）。
+- 失败才回退 Toolhelp32；Windows 上不再有任何子进程采集路径。
+
+### 2.5 无控制台窗口（GUI 子系统）
+
+- **黑窗根因**：Go 在 Windows 上默认把 PE 子系统编成 CONSOLE(3)，双击/被投放
+  执行时系统会给进程分配控制台窗口，就是那个黑色窗口。
+- **方案**：监听器生成载荷时对 Windows 目标追加 `-H=windowsgui`，PE 子系统
+  变成 GUI(2)——系统**根本不创建控制台**。这是编译期行为，运行期一次窗口隐藏
+  API 都不调用（不碰 `ShowWindow` / `SetWindowPos` / `EnumWindows` /
+  `FreeConsole`），360/EDR 没有“隐藏窗口”行为可判定。
+- 生成器菜单新增编译选项 `console`（默认不选，仅调试用）：勾选后保留控制台
+  窗口，便于本地排障。
+- **子进程**：GUI 宿主自身没有控制台，若按默认方式启动 `cmd.exe` /
+  `powershell.exe` / 插件 exe 等控制台程序，Windows 会为子进程新分配一个
+  控制台窗口（黑窗闪一下）。所有 Windows 子进程创建点统一走
+  `hideChildCommand()`：`CREATE_NO_WINDOW` + `STARTF_USESHOWWINDOW/SW_HIDE`，
+  覆盖 0xA1/0xB2、终端、落盘插件、PE 插件子进程。
+- 运行期兜底 `hideConsoleWindow()`：默认 GUI 构建下 `GetConsoleWindow()` 返回 0
+  直接空转；只有操作员手工编译控制台调试版时才脱离控制台（可 `XT_KEEP_CONSOLE=1`
+  保留），依然不用窗口隐藏 API。
+
+## 三、构建（go 1.20 / Win7 兼容）
+
+```sh
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H=windowsgui" -o beacon.exe .
+GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o beacon-linux .
+```
+
+监听器生成载荷时自动带 `-H=windowsgui`（Windows 目标）；手工构建若要看控制台
+输出，去掉 `-H=windowsgui` 或加编译选项 `console`。
+
+- 模块声明 go 1.20，只用标准库；Windows 7 目标必须用 go 1.20 工具链编译。
+- `windows/386`、`windows/arm64` 也能编译（无 Nt 层/睡眠混淆，走兼容实现）。
+- 单元测试：`GOOS=windows GOARCH=amd64 go test .`；可选的注入链路自测：
+  `XT_INJECT_PE=<一个只导入 kernel32 的 x64 PE> go test -run TestInjectPELocal .`
+
+## 四、部署位置（C2）
+
+- 节点部署目录下的 `beacon-src/`（当前为第三轮加固 + 无窗口加固后的源码）
+- 同级的 `tcpproto/` 是 beacon 模块 `replace` 的线协议模块；同步脚本会把
+  `beacons/tcpproto` 一并复制过去。
+- 备份：`beacon-src.bak-20261213`（首次加固前）、`beacon-src.bak-20261213b`
+  （第一轮加固后）、`beacon-src.bak-<时间戳>`（每次部署前自动备份）。
+- 监听器生成载荷时直接使用该目录（`tcp.json` 的 `lateral.builder.beacon_src`）。
+
+## 五、验证结果（摘要）
+
+| 环境 | 项目 | 结果 |
+|---|---|---|
+| Windows 10 开发机 | 单元测试（ntdll/SSN/跳板/混淆/注入） | 全部通过 |
+| Windows 10 开发机 | 外部扫描器：Sleep Mask（映像 + 堆） | **睡眠期间总命中 0**；清醒时命中 6（1 映像 + 5 堆副本） |
+| Windows 10 开发机 | 堆模式 full 开销 | 15.8MB 堆 / 32 区域，3s 睡眠额外 ~59ms |
+| Win7 RTM（实验环境） | go1.20 构建运行、上线、命令、0xA2 | ✅ |
+| Win7 RTM | `-mask-test` + 外部扫描（full 堆模式） | SLEEPING 31 采样 **总命中 0**；AWAKE 命中 1（映像内） |
+| Win10 + 360 主动防御（实验环境） | 无文件上线、命令、0xA2（135 进程） | ✅ 无 tasklist/wmic 子进程 |
+| 同机 | 0xB4 注入自派生 notepad | ✅ 注入成功、新主机上线并执行命令 |
+| 同机 | 0xA3 克隆 notepad | ✅ 克隆成功、新主机上线 |
+| 同机（v3，宿主 powershell） | 堆模式 auto→needles | 扫描 5 个敏感串 / 81 页（33 万字节），每轮约 120ms；PSK 字符串在睡眠窗口内扫描命中 0，清醒窗口命中 |
+| Win10 开发机 | `-H=windowsgui` / 控制台调试构建 | PE 子系统分别 = 2 / 3；GUI 版运行无崩溃 |
+| 生成载荷（v1.8.2） | 平台 `implant.generate` trojan | PE 子系统 = **GUI(2)**；6,176,768 字节；sha256 `27dbc12e…` |
+| Win7 RTM / Win10+360 | v1.8.2 生成的无窗口 trojan | 启动无黑窗、无 conhost 子进程；上线、`host.cmd` 正常（`NO-WINDOW-GUI-OK`） |
+| Win7 RTM | `kick` 掉线重连 + 睡眠混淆 | 修复前：重连后 `0xC0000005`/冻结；修复后：自动重连，连续多轮混淆正常 |
+| Win10+360 | v1.8.2 无窗口 trojan `kick` 重连 | 掉线后自动重连，命令通道正常；进程 `MainWindowHandle=0`、无子进程窗口 |
+
+详细时间线、任务 ID、审批记录见 `docs/winapi-sleepmask-hardening-20261214.md`。
+
+## 六、已知限制
+
+- 堆加密的 `needles` 模式依赖“敏感字符串清单”：未列入清单的堆数据（如任务输出、
+  插件缓冲）不在加密范围；需要更彻底时用 `sleep_mask_heap=full`（宿主进程私有
+  内存过大时成本高，可能拖慢心跳）。
+- 加密窗口内若有内核向用户堆页写入（未完成的异步 I/O、控制台输入等），解密会
+  把内核写入的内容一起 XOR 掉。正常空闲心跳期间没有未完成 I/O，任务执行期间
+  混淆已禁用，因此实际风险很低；但长期运行建议关注。
+- 混淆窗口内 `.text` 为 RWX：内容已加密，但「RWX 页」本身可能被高级 EDR 标记。
+- 挂起线程依赖「Go 侧先枚举句柄、机器码再挂起」：若在枚举与挂起之间恰好有新
+  Go 线程被创建，它可能在加密窗口执行代码（概率很低；任务执行期间已禁用混淆）。
+- 直接系统调用只绕**用户态** hook；360/EDR 的内核回调（PsSetCreateThreadNotify、
+  内存操作审计等）仍能看到跨进程注入。360 环境下注入成功不代表所有 EDR 都能过。
+- 无窗口是**编译期 PE 子系统**行为，不是运行期隐身：进程、命令行、网络连接仍
+  可被内核/EDR 观察到；自行手工构建控制台版（或勾选 `console` 选项）会重新出现
+  黑窗，仅限调试。
+- 控制台 Ctrl+C 被忽略（避免混淆期间触发 Go 信号处理）；下线请用 0x001 任务。
+- 防调试只记录不退出（避免误杀正常环境）。

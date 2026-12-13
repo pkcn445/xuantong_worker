@@ -58,6 +58,7 @@ func isolatedPE(image []byte, entry string, args []byte) (string, error) {
 		return "", fmt.Errorf("定位自身可执行文件失败：%w", err)
 	}
 	cmd := exec.Command(exe, pluginChildFlag+"=pe", "-run-plugin-entry="+entry)
+	hideChildCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return "", fmt.Errorf("创建 stdin 管道失败：%w", err)
@@ -137,6 +138,7 @@ func isolatedPERegistered(entry *pluginEntry, image []byte, entryName string, ar
 		return "", fmt.Errorf("定位自身可执行文件失败：%w", err)
 	}
 	cmd := exec.Command(exe, pluginChildFlag+"=pe", "-run-plugin-entry="+entryName)
+	hideChildCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return "", fmt.Errorf("创建 stdin 管道失败：%w", err)

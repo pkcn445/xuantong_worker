@@ -38,7 +38,7 @@ type winTerminalShell struct {
 // newTerminalShell 拉起 Windows 终端程序（通常是 cmd.exe）。
 func newTerminalShell(execPath string) (terminalShell, error) {
 	cmd := exec.Command(execPath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	hideChildCommand(cmd)
 	// stdin 用管道；stdout+stderr 合到同一个管道（与平台一致：只读 stdout，
 	// 但把 stderr 也接过来，避免错误信息丢失）。
 	stdin, err := cmd.StdinPipe()

@@ -8,6 +8,9 @@
 *.go          text eol=lf
 *.mod         text eol=lf
 *.sum         text eol=lf
+*.c           text eol=lf
+*.h           text eol=lf
+*.ld          text eol=lf
 Makefile      text eol=lf
 VERSION       text eol=lf
 LICENSE       text eol=lf

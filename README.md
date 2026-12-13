@@ -49,8 +49,27 @@ listener/
 
 | 目录 | 协议 / 规范标识 | 说明 |
 |---|---|---|
-| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 **1.8.1**：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传、注入/克隆/终止进程/端口转发/文件治理、横向链路与载荷生成；**配套后门源码（`beacons/beacon-tcp/`）与线协议模块（`beacons/tcpproto/`）随实现目录收录并打进安装包**，第三方装完即可直接用节点生成载荷。安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
+| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 **1.8.2**：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传、注入/克隆/终止进程/端口转发/文件治理、横向链路与载荷生成；**生成的 Windows 载荷默认无控制台窗口（GUI 子系统）**，配套后门为 Nt 直调 + Sleep Mask（映像/堆加密）+ 子进程无窗口加固；**配套后门源码（`beacons/beacon-tcp/`）与线协议模块（`beacons/tcpproto/`）随实现目录收录并打进安装包**，第三方装完即可直接用节点生成载荷。安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
 | [`listener/webshell-listener/`](listener/webshell-listener/) | `webshell/v1`（WebShell：哥斯拉 / 冰蝎 / 玄同） | WebShell 监听器节点 **1.0.0**：把哥斯拉（14 加密器 × 4 语言）、冰蝎（php/jsp/jspx/aspx/ashx/asp）与玄同 xuantong_webshell（六种脚本，流量伪装成 LLM 流式对话，生成即随机混淆）接成标准监听器——主机台账、命令/进程/目录/文件任务、文件中继（0xA5/0xA6，字节不经 master）、Builder 生成 14+6+4 种载荷；**三个引擎的加密器与载荷模板随实现目录内嵌收录**，另含 `gzl` / `bh` / `xtcli` 引擎 CLI。安装包见 release [`listener_webshell`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_webshell) |
+
+## 快速部署（以 tcp-listener 为例）
+
+```bash
+# 1) 从 Releases 下载对应安装包并上传到目标 Linux 机（x86_64 + systemd + root）
+tar -xzf listener_tcp-v1.8.2-linux-amd64.tar.gz
+cd tcp-listener
+
+# 2) 一键安装（跨机部署时把 gRPC 监听改成 master 可达地址）
+sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
+
+# 3) master 控制台「节点管理 → 添加节点」：IP + gRPC 端口 + 16 位接入密钥（<安装目录>/key.txt）
+
+# 4)（可选）要让节点“现场编译载荷”，目标机需 Go 1.27+；重跑 install.sh 会自动探测
+# 5) 升级：重跑 install.sh（幂等）；卸载：sudo sh ./uninstall.sh [--purge]
+```
+
+详细参数、防火墙、升级/回滚/卸载与排障见安装包内 `README.md`（源文件
+[`packaging/README-package.md`](listener/tcp-listener/packaging/README-package.md)）。
 
 ## 开发一个 worker
 

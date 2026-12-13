@@ -208,6 +208,16 @@ config_str() {
     sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -1
 }
 
+# json_top_str 读取**顶层**字符串字段（只匹配行首无缩进的键）。
+#
+# tcp.json 由节点生成时是缩进 JSON，且 lateral.listen 会排在顶层 listen 之前；
+# config_str 这种“任意行匹配”会先命中嵌套的 lateral.listen，导致就绪判定/对外
+# 地址推导用错端口。读 tcp.json 的 listen 必须用本函数。
+json_top_str() {
+    [ -f "$1" ] || return 0
+    sed -n "s/^\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" 2>/dev/null | head -1
+}
+
 port_of() { printf '%s' "${1##*:}"; }
 
 # _port_busy 判断端口是否已被占用（有监听即视为占用）。
@@ -468,6 +478,14 @@ if [ -n "$SUPPORTED_ARCH" ]; then
     [ "$_ok" = "1" ] || fail preflight "目标机架构为 $_m_arch（$MACHINE_ARCH），安装包只支持：$SUPPORTED_ARCH"
 fi
 
+# systemd 单元启用 PrivateTmp：/tmp 与 /var/tmp 在服务内不可见，装在这里必然
+# 203/EXEC。必须在建目录之前拦截（否则失败会留下空目录），并给出可操作建议。
+case "$INSTALL_DIR" in
+    /tmp/*|/var/tmp/*)
+        fail preflight "安装目录不能放在 /tmp 或 /var/tmp（systemd 单元启用 PrivateTmp，服务看不到该路径）：请改用 /opt 下的目录，例如 XT_INSTALL_DIR=/opt/xuantong/$NODE_NAME"
+        ;;
+esac
+
 mkdir -p "$INSTALL_DIR" 2>/dev/null || fail preflight "无法创建安装目录 $INSTALL_DIR"
 [ -w "$INSTALL_DIR" ] || fail preflight "安装目录不可写：$INSTALL_DIR"
 
@@ -526,7 +544,7 @@ _check_addr "$RPC_LISTEN" || fail preflight "gRPC 监听地址非法：$RPC_LIST
 if [ -n "$XT_LISTEN_DATA" ]; then
     DATA_LISTEN="$XT_LISTEN_DATA"
 elif [ -f "$TCP_CONFIG_PATH" ]; then
-    DATA_LISTEN="$(config_str "$TCP_CONFIG_PATH" listen)"
+    DATA_LISTEN="$(json_top_str "$TCP_CONFIG_PATH" listen)"
 elif [ -f "$CONFIG_PATH" ]; then
     DATA_LISTEN="$(config_str "$CONFIG_PATH" listen)"
 fi
@@ -688,7 +706,7 @@ if [ "$TCP_FRESH" = "1" ]; then
 else
     _note "数据面配置已存在，保留不动：$TCP_CONFIG_PATH"
     if [ -n "$XT_LISTEN_DATA" ]; then
-        _cur="$(config_str "$TCP_CONFIG_PATH" listen)"
+        _cur="$(json_top_str "$TCP_CONFIG_PATH" listen)"
         if [ "$_cur" != "$XT_LISTEN_DATA" ]; then
             _warn "tcp.json 已存在（listen=$_cur），未应用 XT_LISTEN_DATA=$XT_LISTEN_DATA；如需改端口请编辑该文件后重启服务"
         fi
@@ -733,7 +751,7 @@ if [ "$XT_NO_AUTO_PUBLIC_ADDR" != "1" ] || [ -n "$XT_PUBLIC_ADDR" ]; then
         else
             _pub_ip="$(public_ip)"
             if [ -n "$_pub_ip" ]; then
-                _data_port="$(port_of "$(config_str "$TCP_CONFIG_PATH" listen)")"
+                _data_port="$(port_of "$(json_top_str "$TCP_CONFIG_PATH" listen)")"
                 [ -n "$_data_port" ] || _data_port="$DATA_PORT"
                 set -- "--set" "public_addr=$_pub_ip:$_data_port"
                 _note "对外地址：public_addr=$_pub_ip:$_data_port（自动推导）"
@@ -750,7 +768,7 @@ _final_rpc="$(config_str "$CONFIG_PATH" rpc_listen)"
 [ -n "$_final_rpc" ] || _final_rpc="$RPC_LISTEN"
 RPC_LISTEN="$_final_rpc"
 RPC_PORT="$(port_of "$RPC_LISTEN")"
-_final_data="$(config_str "$TCP_CONFIG_PATH" listen)"
+_final_data="$(json_top_str "$TCP_CONFIG_PATH" listen)"
 [ -n "$_final_data" ] || _final_data="$DATA_LISTEN"
 DATA_LISTEN="$_final_data"
 DATA_PORT="$(port_of "$DATA_LISTEN")"
@@ -825,5 +843,26 @@ _note "  对外地址：$(config_str "$CONFIG_PATH" public_addr)"
 _note "  systemd：$UNIT_NAME.service（systemctl status $UNIT_NAME.service）"
 _note "  接入密钥：见 $KEY_PATH（16 位；不在此输出，在 master「节点管理 → 添加」里填写）"
 _note "  部署日志：$INSTALL_LOG"
+
+# 载荷生成能力（可选）：builder.go_bin / target_go_bin 指向的 Go 是否可用。
+_b_go="$(config_str "$TCP_CONFIG_PATH" go_bin)"
+_b_tgt="$(config_str "$TCP_CONFIG_PATH" target_go_bin)"
+_b_state="不可用（未检测到 Go 工具链）：安装 Go 1.27+ 后编辑 $TCP_CONFIG_PATH 的 lateral.builder.go_bin 并重启，或用 XT_BUILDER_GO_BIN 重装"
+if [ -n "$_b_go" ] && [ -x "$_b_go" ]; then
+    _b_state="可用（go_bin=$_b_go）"
+    if [ -n "$_b_tgt" ] && [ -x "$_b_tgt" ]; then
+        _b_state="$_b_state；Win7 兼容工具链=$_b_tgt"
+    else
+        _b_state="$_b_state；Win7 兼容工具链未配置（Windows 7 载荷需 go 1.20，可用 XT_BUILDER_TARGET_GO_BIN 指定）"
+    fi
+fi
+
+_note ""
+_note "下一步："
+_note "  1) master 控制台「节点管理 → 添加节点」：IP 填本机可达地址，gRPC 端口 $RPC_PORT，接入密钥见 $KEY_PATH"
+_note "  2) 防火墙/安全组按需放行：gRPC $RPC_PORT（master 访问）、数据面 $DATA_PORT（被控端访问）"
+_note "  3) 载荷生成能力：$_b_state"
+_note "  4) 升级：重新执行 sudo sh ./install.sh（幂等，保留配置/密钥/台账）"
+_note "  5) 卸载：sudo sh ./uninstall.sh（保留数据）；彻底删除：sudo sh ./uninstall.sh --purge"
 _note ""
 succeed

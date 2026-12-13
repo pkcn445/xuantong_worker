@@ -8,8 +8,19 @@
 master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901（XTLP/1，AES-256-GCM）──▶ 后门
 ```
 
-- 当前版本：**1.8.1**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
+- 当前版本：**1.8.2**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
 - 安装包：`xt-package/1` 标准包，发布在 [`listener_tcp` release](https://github.com/pkcn445/xuantong_worker/releases)；安装说明见 [`packaging/README-package.md`](packaging/README-package.md)
+
+### 1.8.2 加固摘要
+
+- **生成的 Windows 载荷默认无控制台窗口**：编译期 `-H=windowsgui`（PE 子系统 = GUI），
+  运行期不调用窗口隐藏 API；生成器菜单保留 `console` 编译选项供调试。
+- **子进程不弹窗**：命令执行、终端、插件与插件子进程统一 `CREATE_NO_WINDOW` +
+  `STARTF_USESHOWWINDOW/SW_HIDE`。
+- **配套后门抗行为检测**：关键远程操作走 Nt 直接系统调用（unhook + 间接 syscall）、
+  Sleep Mask（映像与堆加密，空闲启用/任务期间降级）、0xA2 进程快照无子进程、
+  Win7 掩码线程栈/TEB 竞态修复。
+- 详细设计与验证见 [`beacons/beacon-tcp/HARDENING.md`](beacons/beacon-tcp/HARDENING.md)。
 
 ## 0. 目录与 SDK 的关系
 
@@ -51,8 +62,11 @@ listener/tcp-listener/
     beacon-tcp/          #   配套后门（go 1.20；含 config_default.go 编译模板）
     tcpproto/            #   XTLP/1 线协议模块（监听器与后门共用）
   packaging/             # xt-package/1 打包与安装
-    package.sh  install.sh  install-systemd.sh
+    package.sh  install.sh  uninstall.sh  install-systemd.sh
     config.template.json  xt-listener.service  README-package.md
+  tools/                 # 配套工具（不入安装包）
+    maskscan/            #   Sleep Mask 外部验证器（Windows）
+    stage1/              #   极小分阶段 shellcode（可选投放器）
 ```
 
 注入/克隆载荷是**编译产物（windows/amd64 PE 映像）的 hex 文本**：后门取件后
@@ -103,13 +117,16 @@ cd ../tcpproto && go test ./...
 cd listener/tcp-listener
 bash packaging/package.sh
 # 产物：
-#   dist/listener_tcp-v1.8.1-linux-amd64.tar.gz
+#   dist/listener_tcp-v1.8.2-linux-amd64.tar.gz
 #   dist/SHA256SUMS.txt
 
 # 目标机上：
-tar -xzf listener_tcp-v1.8.1-linux-amd64.tar.gz
+tar -xzf listener_tcp-v1.8.2-linux-amd64.tar.gz
 cd tcp-listener
 sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
+
+# 卸载（停服务 + 删单元；--purge 连安装目录一起删）：
+sudo sh ./uninstall.sh
 ```
 
 > 安装包内置 `beacons/`（配套后门源码 + 线协议模块）：安装器会把
@@ -471,6 +488,9 @@ sh packaging/install.sh --render-only /tmp/tcp-render
   `tcp/v1`，线协议版本见 `beacons/tcpproto`；
 - 1.8.1 起：配套后门与线协议模块（`beacons/`）随实现目录收录、随安装包分发，
   安装器预填载荷生成参数；载荷生成与横向链路开关解耦；
+- 1.8.2：Windows 载荷默认无控制台窗口（GUI 子系统 + 子进程无窗口）、配套后门
+  Sleep Mask 堆加密与 Nt 直调加固、Win7 掩码线程竞态修复；安装包新增
+  `uninstall.sh`，`install.sh` 结束时打印节点注册/防火墙/载荷生成能力等下一步提示；
 - 本仓库收录时配套改动（不改变节点对外版本）：SDK 不再随仓库提交、打包/安装脚本
   按 `xt-package/1` 重写、载荷编译的相对路径问题修复、编译集成用例支持 `XT_BEACON_SRC`。
 

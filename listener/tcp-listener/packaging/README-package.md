@@ -48,6 +48,8 @@ master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901�
 | 权限 | **root**（安装 systemd 单元需要） |
 | 磁盘 | 包体两倍余量；带编译工具链的包额外约 1 GB（本包不携带工具链） |
 | 网络 | 数据面端口需对**被控端**（后门）可达；gRPC 端口需对 **master** 可达（跨机部署时） |
+| 防火墙/安全组 | 按需放行 gRPC 端口（master → 节点）与数据面端口（被控端 → 节点）；云主机安全组同理 |
+| Go 工具链（可选） | 仅「载荷生成 / 注入 / 克隆」需要：Go 1.27+（本节点 `go.mod` 要求）；Windows 7 目标另需 go 1.20 作为 `target_go_bin`。不安装不影响上线、命令、文件与横向功能 |
 
 端口矩阵（缺省值，均可在安装时或配置里修改）：
 
@@ -265,6 +267,19 @@ sudo XT_LATERAL_ENABLED=1 \
 即可直接生成；注入/克隆（`host.inject` / `host.clone`）也走同一条生成链路
 （master 现场调 `GeneratePayload(windows_shellcode)`，产物直推文件节点）。
 
+目标机没有 Go 时，先装好再生成载荷（示例：Linux x86_64）：
+
+```bash
+curl -fL https://go.dev/dl/go1.27.4.linux-amd64.tar.gz -o /tmp/go.tgz
+tar -C /opt -xzf /tmp/go.tgz
+ln -sf /opt/go/bin/go /usr/local/bin/go
+go version    # 需要 go1.27 及以上
+```
+
+装好 Go 后重跑一次 `sudo sh ./install.sh`（幂等升级，安装器会重新探测并写入
+`builder.go_bin`），或在 `tcp.json` 里手填 `lateral.builder.go_bin` 后重启服务。
+是否就绪可在安装输出的「载荷生成能力」一行看到。
+
 > 需要自定义后门源码或工具链时才用 `XT_BUILDER_BEACON_SRC` / `builder.beacon_src`
 > 覆盖（源码树必须自带 `go.mod` 与被它 replace 的 `tcpproto` 模块）。
 > `payload` 的载荷只驻留内存、不落盘，命令输出与日志都不含 PSK。
@@ -299,6 +314,26 @@ cp -a /opt/xuantong/tcp-listener/{xt-listener,config.json,key.txt,tcp.json} /opt
 ```
 
 ### 卸载
+
+包内自带 `uninstall.sh`（与 `install.sh` 使用同一套名称/目录规则）：
+
+```bash
+cd tcp-listener
+
+# 停服务 + 删除 systemd 单元，保留安装目录（配置、密钥、台账、日志都在）
+sudo sh ./uninstall.sh
+
+# 连同安装目录一起删除（不可恢复）
+sudo sh ./uninstall.sh --purge
+```
+
+自定义安装过（改过 `XT_NAME` / `XT_INSTALL_DIR` / `XT_UNIT_NAME`）时，卸载也要带同样的环境变量：
+
+```bash
+sudo XT_NAME=my-node XT_INSTALL_DIR=/opt/xuantong/my-node sh ./uninstall.sh
+```
+
+手工等价操作（脚本不可用时）：
 
 ```bash
 systemctl disable --now xuantong-tcp-listener.service

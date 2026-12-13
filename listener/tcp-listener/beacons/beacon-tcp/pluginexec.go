@@ -65,6 +65,7 @@ func runExternalPlugin(obj []byte, fileType, executor, param string) (string, er
 		// sh / bash / python3 等：解释器 + 脚本 + 参数。
 		cmd = exec.CommandContext(ctx, executor, append([]string{path}, args...)...)
 	}
+	hideChildCommand(cmd)
 	out, err := cmd.CombinedOutput()
 	text := truncateOutput(string(out))
 	if ctx.Err() == context.DeadlineExceeded {
@@ -122,6 +123,7 @@ func runExternalPluginRegistered(entry *pluginEntry, obj []byte, fileType, execu
 	default:
 		cmd = exec.CommandContext(ctx, executor, append([]string{path}, args...)...)
 	}
+	hideChildCommand(cmd)
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("启动插件失败：%w", err)
 	}

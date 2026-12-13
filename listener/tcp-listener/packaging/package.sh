@@ -22,6 +22,7 @@
 # 包根内容：
 #   package.json          清单（xt-package/1，kind=listener）
 #   install.sh            xt-package/1 安装脚本
+#   uninstall.sh          卸载脚本（停服务/删单元；--purge 连数据目录一起删）
 #   install-systemd.sh    systemd 单元安装器（SDK 标准件随包副本）
 #   config.json           节点初始配置模板（无密钥）
 #   tcp.example.json      数据面配置示例（文档用，不含真实密钥）
@@ -67,6 +68,7 @@ command -v "$GO" >/dev/null 2>&1 || die "找不到 Go 工具链：$GO（用 GO=.
 [ -f "$WORKER_DIR/beacons/tcpproto/go.mod" ] || die "缺少线协议模块：$WORKER_DIR/beacons/tcpproto"
 [ -f "$WORKER_DIR/go.mod" ] || die "缺少 $WORKER_DIR/go.mod"
 [ -f "$SCRIPT_DIR/install.sh" ] || die "缺少 packaging/install.sh"
+[ -f "$SCRIPT_DIR/uninstall.sh" ] || die "缺少 packaging/uninstall.sh"
 [ -f "$SCRIPT_DIR/install-systemd.sh" ] || die "缺少 packaging/install-systemd.sh"
 [ -f "$SCRIPT_DIR/xt-listener.service" ] || die "缺少 packaging/xt-listener.service"
 [ -f "$WORKER_DIR/config.example.json" ] || die "缺少 $WORKER_DIR/config.example.json"
@@ -105,13 +107,15 @@ cp "$WORKER_DIR/config.example.json" "$PKG_DIR/config.json"
 cp "$WORKER_DIR/tcp.example.json" "$PKG_DIR/tcp.example.json"
 cp "$SCRIPT_DIR/xt-listener.service" "$PKG_DIR/$BIN_FILE.service"
 cp "$SCRIPT_DIR/install.sh" "$PKG_DIR/install.sh"
+cp "$SCRIPT_DIR/uninstall.sh" "$PKG_DIR/uninstall.sh"
 cp "$SCRIPT_DIR/install-systemd.sh" "$PKG_DIR/install-systemd.sh"
 lf_normalize "$PKG_DIR/config.json"
 lf_normalize "$PKG_DIR/tcp.example.json"
 lf_normalize "$PKG_DIR/$BIN_FILE.service"
 lf_normalize "$PKG_DIR/install.sh"
+lf_normalize "$PKG_DIR/uninstall.sh"
 lf_normalize "$PKG_DIR/install-systemd.sh"
-chmod 0755 "$PKG_DIR/$BIN_FILE" "$PKG_DIR/install.sh" "$PKG_DIR/install-systemd.sh"
+chmod 0755 "$PKG_DIR/$BIN_FILE" "$PKG_DIR/install.sh" "$PKG_DIR/uninstall.sh" "$PKG_DIR/install-systemd.sh"
 chmod 0644 "$PKG_DIR/config.json" "$PKG_DIR/tcp.example.json" "$PKG_DIR/$BIN_FILE.service"
 
 # 包内初始配置必须是无密钥模板（节点首启在目标机生成接入密钥）。
@@ -208,3 +212,4 @@ echo "  安装包：$TARBALL"
 echo "  校验和：$OUT_DIR/SHA256SUMS.txt"
 echo "  校验：  cd $OUT_DIR && sha256sum -c SHA256SUMS.txt"
 echo "  安装：  tar -xzf $(basename "$TARBALL") && sudo sh $PKG_NAME/install.sh"
+echo "  卸载：  sudo sh $PKG_NAME/uninstall.sh [--purge]"
