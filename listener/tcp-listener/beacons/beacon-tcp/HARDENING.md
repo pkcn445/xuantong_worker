@@ -5,6 +5,13 @@
 命令行特征」；第二轮（2026-12-14）增加**直接系统调用层 + 睡眠混淆（Sleep Mask）**，
 并把注入链路全部改为 Nt 直接调用。文件与 C2 上实际部署验证过的 `beacon-src` 一致。
 
+> **2026-12-15（1.9.0）增量**：增加逐进程架构上报（`proc_arch_v1`，`arch: x86/x64`）、
+> PE32 反射加载（`reflectload_pe32_windows.go`）、`windows/386` 的 `proc_inject_v1` /
+> `proc_clone_v1` 与 Nt 优先远程原语（`inject_windows_other.go`）；x64 后门可注入/克隆
+> WOW64 x86 目标，386 后门只处理 x86 目标。2026-12-15 在 win10_360 上以 386 载荷
+> 克隆 `360leakfixer`（x86）并由克隆进程向原始 `360leakfixer` 执行 0xB4 均成功；
+> 详见 `docs/win10_360_x86_injection_20261215.md`。386 构建无 Sleep Mask / x64 Nt 层。
+
 ## 一、改动文件总览
 
 | 文件 | 改动 |
@@ -14,7 +21,7 @@
 | `proc_windows.go`（新增） | 进程快照公共实现：**NtQuerySystemInformation 优先**、Toolhelp32 兜底；进程路径/账户/会话读取；模板进程定位；隐藏窗口建进程 |
 | `proc_nt_windows_amd64.go`（新增） | `collectProcessesNt`：直接系统调用取 SYSTEM_PROCESS_INFORMATION 链表（PID/PPID/映像名/会话），无子进程、无 Toolhelp 快照句柄 |
 | `inject_windows_amd64.go`（新增） | 注入原语：OpenProcess/远程分配/写/改保护/远程线程全部走 Nt 直接调用；远程内存先 RW 写入再按节改 RX，不再申请 RWX |
-| `inject_windows_other.go`（新增） | 非 x64 Windows 的 kernel32 兼容实现（只为编译通过） |
+| `inject_windows_other.go`（1.9.0 更新） | 386 注入/远程内存原语：优先直调 ntdll 的 NtAllocate/NtWrite/NtRead/NtProtect/NtFree/NtCreateThreadEx，失败回落 kernel32；实测纯 kernel32 路径向 360 克隆镜像起线程被拒，Nt 优先通过 |
 | `stealth_windows_other.go` / `stealth_other.go`（新增） | 非 x64 Windows / 非 Windows 的睡眠与启动兼容实现 |
 | `registry_windows.go`、`registry_other.go` | 注册表读取用 advapi32 API（去掉 `reg.exe` 子进程） |
 | `spawn_windows.go` | 0xA1 无参 `cmd.exe /Q /D` + stdin 送命令 + 隐藏窗口 + 父进程伪造；0xB2 隐藏启动 + 父进程伪造；删除了 wmic/tasklist 兜底 |
@@ -22,12 +29,18 @@
 | `console_windows.go` / `console_other.go`（新增） | `hideConsoleWindow()`：默认 GUI 子系统下空转；控制台调试版脱离控制台（`GetConsoleWindow`+`FreeConsole`，不用窗口隐藏 API；`XT_KEEP_CONSOLE=1` 可保留） |
 | `spawn_other.go` | 非 Windows 的 `/bin/sh -c` 实现 |
 | `procops_windows.go` | 0xAA/0xA3/0xB4 改为调用 `inject_windows_*.go` 的封装（x64 走 Nt 直接调用） |
-| `reflectload_windows.go` | 反射 PE 加载改为 Nt 远程分配/写入/改保护 + NtCreateThreadEx；映射后按节恢复页保护 |
+| `reflectload_windows.go` | x64（PE32+）反射加载：Nt 远程分配/写入/改保护 + NtCreateThreadEx；映射后按节恢复页保护（1.9.0 起 build tag 为 `windows && amd64`） |
+| `reflectload_pe32_windows.go` / `reflectcommon_windows.go` / `reflectdispatch_windows_{amd64,386}.go`（1.9.0 新增） | PE32 反射加载：节映射、HIGHLOW 重定位、目标/模板 32 位模块导出解析（含 forwarder）、按节保护、入口线程；x64 按 PE machine 分派 PE32/PE32+，386 只接受 PE32；克隆时用模板模块表解析导入 |
+| `proc_windows.go`（1.9.0 更新） | 新增 `winArch`/`winArchHandle`：`IsWow64Process2` 优先、`IsWow64Process` 回退（386 后门用当前进程是否 WOW64 判断原生 x64）；进程快照逐项写真实 `arch` |
+| `arch_windows_test.go` / `reflectload_pe32_windows_test.go` / `inject_pe32_integration_test.go`（1.9.0 新增） | 架构判定、PE32 解析/构造、PE machine 派发、env-gated 目标机 PE32/PE 注入与克隆集成自测 |
 | `tasks.go` | 进程快照切到原生实现（不再拉 tasklist/wmic）；`collectProcessesWindows` 只调用原生采集 |
 | `executor.go` | 新增 `taskBusy` 计数：任务执行期间睡眠混淆自动降级（避免挂起线程拖慢任务、避免任务新起线程撞上加密窗口） |
 | `client.go` | 空队列休眠与重连退避改为 `sleepContext`（NtDelayExecution / Sleep Mask） |
-| `main.go` | 启动最早期 `hideConsoleWindow()`（无黑窗）；随后 `stealthStart`；首次回连前随机延迟；新增内部自检开关 `-mask-test` |
-| `config.go` | 新增 `disable_sleep_mask`、`sleep_mask_heap`（auto/full/needles/off）、`startup_delay_seconds` 配置项（缺省：混淆开启、堆模式 auto、启动延迟 2s） |
+| `main.go` | 启动最早期反射实例判定与内部参数预解析（嵌入配置仍跳过 `flag.Parse`，但 `-run-plugin` 可达；`-mask-test` 仅手工空配置构建）；仅非反射实例调用 `hideConsoleWindow()`（无黑窗）；随后 `stealthStart`；首次回连前随机延迟；新增内部自检开关 `-mask-test` |
+| `config.go` | 新增 `disable_sleep_mask`、`sleep_mask_heap`（auto/full/needles/off）、`startup_delay_seconds` 配置项（缺省：混淆开启、堆模式 auto、启动延迟 2s）；`jitter_percent` 省略时补 20（显式 0 保留关闭抖动） |
+| `reflectmode.go` / `reflectmode_windows_amd64.go` / `reflectmode_other.go`（新增） | 反射/注入实例判定：`selfImageBase()` 与 `GetModuleHandleW(NULL)` 比较；其它平台 stub 恒 false |
+| `internalargs.go`（新增） | 嵌入配置载荷的内部参数轻量预解析（`-run-plugin` / `-run-plugin-entry`；`-mask-test` 仅解析层保留，嵌入分支不消费），忽略宿主 argv 的其它参数 |
+| `plugin_windows.go` / `pluginchild.go` / `plugin.go` | PE 插件映射逻辑抽为 `mapPEPlugin`；新增 `runPEPluginRegistered`（反射实例进程内回退：登记输出、0xAB kill、单会话位）；`isolatedPE*` 在反射实例下回退，不通过 `os.Executable()` 启动宿主 exe |
 
 ## 二、关键设计点
 
@@ -84,12 +97,20 @@
 
 ### 2.3 注入链路（0xB4 / 0xA3）
 
-- 所有远程内存操作走 Nt 直接调用：NtOpenProcess / NtAllocateVirtualMemory /
+- x64 后门远程内存操作走 Nt 直接调用：NtOpenProcess / NtAllocateVirtualMemory /
   NtWriteVirtualMemory / NtProtectVirtualMemory / NtCreateThreadEx；
   用户态对 VirtualAllocEx/WriteProcessMemory/CreateRemoteThread 的 hook 不再生效。
+- 1.9.0 起支持 WOW64 x86 目标与 386 载荷：x64 后门按目标 PE machine 走 PE32+ 或 PE32
+  loader；386 后门用 `inject_windows_other.go` 的 Nt 优先原语（失败回 kernel32），
+  只接受 x86 目标。目标 `arch` 由 0xA2 快照上报、master 自动选择载荷。
 - 远程内存先 `PAGE_READWRITE` 写入、再按 PE 节改成 RX/RW/R，避免 RWX 远程分配特征。
 - 克隆（0xA3）仍用挂起进程 + 注入入口线程 + 终止挂起主线程；
   注入（0xB4）目标建议用后门自己派生的进程（0xB2），父进程/令牌一致、成功率最高。
+  32 位模板克隆时，PE32 导入解析使用模板进程的 32 位模块表（挂起子进程模块表可能为空）。
+- 2026-12-15 实测：0xA3 克隆 360leakfixer（x86）成功；由 386 克隆后门（360leakfixer
+  镜像）向原始运行中的 360leakfixer 执行 0xB4 成功。该 0xB4 成功依赖调用方身份与
+  Nt 直调，不能推广为任意调用方；非 360 镜像调用方的拒绝结论仍见
+  `docs/win10_360_selfprocess_injection_20261214.md`。
 
 ### 2.4 进程快照（0xA2）
 
@@ -117,10 +138,38 @@
   直接空转；只有操作员手工编译控制台调试版时才脱离控制台（可 `XT_KEEP_CONSOLE=1`
   保留），依然不用窗口隐藏 API。
 
+### 2.6 注入/反射实例功能对齐
+
+生成载荷经 `-overlay` 注入配置后会出现「注入实例 ≠ 独立二进制」的功能缺口，
+本轮（2026-12-14）补齐：
+
+- **嵌入配置下的 PE 插件子进程入口可达**：嵌入配置路径仍跳过 `flag.Parse`（宿主 argv
+  不可信，未知参数会触发 `os.Exit(2)` 带走宿主），但先经 `internalargs.go` 的轻量预解析
+  识别 `-run-plugin=<kind>` / `-run-plugin <kind>`、`-run-plugin-entry=<entry>`。
+  PE 插件子进程隔离（父进程用 `os.Executable()` + `-run-plugin=pe -run-plugin-entry=<entry>`
+  启动同一 exe）因此在生成载荷里恢复可用；手工/空配置构建仍保留原 flag CLI 行为。
+  `-mask-test` 只保留在手工空配置构建的 `flag.Parse` 路径：嵌入分支**不引用**自检入口，
+  否则链接器会把 `maskSelfTestMarker` / `XT_MASK_*` 调试串保留进所有生成载荷，增加静态特征。
+- **反射/注入实例判定**：`reflectmode_windows_amd64.go` 比较 `selfImageBase()`（VirtualQuery
+  反查自身映像分配基址，对反射加载成立）与 `GetModuleHandleW(NULL)`（宿主主模块基址）；
+  两者不同即判定为 reflected，其它平台恒为 false。判定不依赖 `ntInit`，可在启动最早期
+  调用。反射实例的宿主 argv 不可信，因此不响应其中的 `-mask-test` / `-run-plugin`。
+- **PE 插件回退进程内**：独立 exe 仍走子进程隔离（CRT/TLS 差异导致的崩溃只影响子进程）；
+  反射实例里 `os.Executable()` 指向宿主 exe（notepad/svchost 等），子进程隔离会把宿主
+  重新拉起，因此回退 `runPEPluginRegistered`（进程内映射 + 登记表输出 + 0xAB kill +
+  与 BOF 共用单会话位，超时语义与 BOF 一致）。已知限制：进程内执行时插件原生崩溃可能
+  带走宿主；`TerminateThread` 与 BOF 一样是尽力而为，被杀线程持有的锁不会释放。
+- **宿主副作用门控**：反射实例跳过 `hideConsoleWindow()`（避免 `FreeConsole` 摘掉宿主
+  控制台）；`stealthStart()` 保留（睡眠混淆需忽略 Ctrl+C、注入实例依赖 Nt 直接调用层），
+  已知副作用是宿主控制台的 Ctrl+C 会被忽略。
+- **jitter 缺省**：`config.applyDefaults` 在 JSON 省略 `jitter_percent` 时补 20（与
+  `-init` / 生成器一致）；显式写 0 仍表示关闭抖动（`UnmarshalJSON` 记录键是否出现）。
+
 ## 三、构建（go 1.20 / Win7 兼容）
 
 ```sh
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H=windowsgui" -o beacon.exe .
+GOOS=windows GOARCH=386   CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -H=windowsgui" -o beacon-386.exe .
 GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o beacon-linux .
 ```
 
@@ -128,9 +177,14 @@ GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o b
 输出，去掉 `-H=windowsgui` 或加编译选项 `console`。
 
 - 模块声明 go 1.20，只用标准库；Windows 7 目标必须用 go 1.20 工具链编译。
-- `windows/386`、`windows/arm64` 也能编译（无 Nt 层/睡眠混淆，走兼容实现）。
-- 单元测试：`GOOS=windows GOARCH=amd64 go test .`；可选的注入链路自测：
-  `XT_INJECT_PE=<一个只导入 kernel32 的 x64 PE> go test -run TestInjectPELocal .`
+- `windows/386` 可编译并已接入注入/克隆、PE32 反射加载、逐进程架构与 C2（无 Sleep Mask /
+  x64 Nt 层）；`windows/arm64` 仍仅能编译（无注入实现，不声明相关 caps）。
+- 单元测试：`GOOS=windows GOARCH=amd64 go test ./...` 与
+  `GOOS=windows GOARCH=386 go test ./...`；可选的注入/克隆自测：
+  `XT_INJECT_PE=<x64 PE> go test -run TestInjectPELocal .`、
+  `XT_PE32_TARGET_PID=<x86 PID> XT_PE32_PAYLOAD=<386 PE> go test -run TestInjectPE32Integration .`、
+  `XT_PE32_CLONE_TEMPLATE_PID=<x86 PID> XT_PE32_CLONE_PAYLOAD=<386 PE> go test -run TestCloneInjectPE32Integration .`
+  （均默认跳过，需在测试机人工设置环境变量）。
 
 ## 四、部署位置（C2）
 

@@ -71,7 +71,84 @@ var (
 	spOpenProcessTok   = procWinAdvapi32.NewProc("OpenProcessToken")
 	spGetTokenInfo     = procWinAdvapi32.NewProc("GetTokenInformation")
 	spLookupAccountSid = procWinAdvapi32.NewProc("LookupAccountSidW")
+	spIsWow64Process2  = procWinKernel32.NewProc("IsWow64Process2")
+	spIsWow64Process   = procWinKernel32.NewProc("IsWow64Process")
+	spGetCurrentProc   = procWinKernel32.NewProc("GetCurrentProcess")
 )
+
+// Windows PE machine 常量（IsWow64Process2 的 ProcessMachine/NativeMachine）。
+const (
+	imageFileMachineAMD64 = 0x8664
+	imageFileMachineI386  = 0x014c
+	imageFileMachineARM64 = 0xaa64
+)
+
+// winArch 返回目标进程的实际架构：x86 / x64 / arm64；取不到时返回空串。
+//
+// 优先 IsWow64Process2（Win10 1709+，可区分 32 位/64 位与原生机器）；Win7 等
+// 没有该导出时回退 IsWow64Process，并用当前进程是否 WOW64 判断宿主机是否为
+// 64 位系统（32 位后门跑在 64 位系统上时，目标“非 WOW64”即原生 64 位）。
+func winArch(pid uint32) string {
+	h, err := winOpenProcess(pid, processQueryLimitedInfo)
+	if err != nil {
+		h, err = winOpenProcess(pid, processQueryInformation)
+	}
+	if err != nil || h == 0 {
+		return ""
+	}
+	defer syscall.CloseHandle(h)
+	return winArchHandle(h)
+}
+
+// winArchHandle 用已打开的进程句柄判定目标架构。
+func winArchHandle(h syscall.Handle) string {
+	if h == 0 {
+		return ""
+	}
+	if err := spIsWow64Process2.Find(); err == nil {
+		var procMachine, nativeMachine uint16
+		r, _, _ := spIsWow64Process2.Call(uintptr(h),
+			uintptr(unsafe.Pointer(&procMachine)), uintptr(unsafe.Pointer(&nativeMachine)))
+		if r != 0 {
+			machine := procMachine
+			if machine == 0 {
+				machine = nativeMachine
+			}
+			switch machine {
+			case imageFileMachineAMD64:
+				return "x64"
+			case imageFileMachineI386:
+				return "x86"
+			case imageFileMachineARM64:
+				return "arm64"
+			}
+			return ""
+		}
+	}
+	var wow int32
+	r, _, _ := spIsWow64Process.Call(uintptr(h), uintptr(unsafe.Pointer(&wow)))
+	if r == 0 {
+		return ""
+	}
+	if wow != 0 {
+		return "x86"
+	}
+	switch runtime.GOARCH {
+	case "amd64":
+		return "x64"
+	case "386":
+		// 32 位后门跑在 64 位系统上：当前进程本身是 WOW64；目标不是 WOW64
+		// 说明它是原生 64 位进程。跑在 32 位系统上时所有进程都是 x86。
+		cur, _, _ := spGetCurrentProc.Call()
+		var curWow int32
+		r2, _, _ := spIsWow64Process.Call(cur, uintptr(unsafe.Pointer(&curWow)))
+		if r2 != 0 && curWow != 0 {
+			return "x64"
+		}
+		return "x86"
+	}
+	return ""
+}
 
 // processEntry32 是 PROCESSENTRY32W。
 type processEntry32 struct {
@@ -113,9 +190,9 @@ func collectProcessesToolhelp() ([]procEntry, error) {
 			PID:  int32(pe.ProcessID),
 			PPID: int32(pe.ParentProcessID),
 			Name: syscall.UTF16ToString(pe.ExeFile[:]),
-			Arch: runtime.GOARCH,
 		}
 		if h, err := winOpenProcess(pe.ProcessID, processQueryLimitedInfo); err == nil {
+			e.Arch = winArchHandle(h)
 			e.Path = processImagePath(pe.ProcessID, h)
 			e.User = processUser(h)
 			var sid uint32

@@ -97,7 +97,7 @@ func (b *beacon) executeProcessInject(task tcpproto.Task) tcpproto.Result {
 
 // processInjectUnsupportedReason 返回本平台不支持 0xA3/0xB4 的可读原因。
 func processInjectUnsupportedReason() string {
-	return fmt.Sprintf("0xA3/0xB4 仅支持 windows/amd64（当前 %s/%s）", runtime.GOOS, runtime.GOARCH)
+	return fmt.Sprintf("0xA3/0xB4 仅支持 windows/amd64 与 windows/386（当前 %s/%s）", runtime.GOOS, runtime.GOARCH)
 }
 
 // processTaskError 把 0xA3/0xB4 的前置失败归一成回执：不支持平台回 unsupported，

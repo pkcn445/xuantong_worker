@@ -22,3 +22,8 @@ func runPEPlugin([]byte, string, []byte) (string, error) {
 func runBOFPluginRegistered(*pluginEntry, string, []byte, []byte) (string, error) {
 	return "", fmt.Errorf("bof 插件只能在 windows/amd64 上内存加载")
 }
+
+// runPEPluginRegistered 在非 Windows 平台同样不可用（治理版，反射实例回退路径）。
+func runPEPluginRegistered(*pluginEntry, string, []byte, []byte) (string, error) {
+	return "", fmt.Errorf("pe（bof-pe）插件只能在 windows/amd64 上内存加载")
+}

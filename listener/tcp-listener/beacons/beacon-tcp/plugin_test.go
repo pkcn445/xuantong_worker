@@ -121,6 +121,9 @@ func TestExecutePluginRejectsBadContent(t *testing.T) {
 
 // TestExecutePluginNoRoute 校未配置取件路由时回执「不支持」并给出原因。
 func TestExecutePluginNoRoute(t *testing.T) {
+	if currentOS() == "windows" && currentArch() != "amd64" {
+		t.Skip("Windows 非 amd64 没有可用的内存插件类型，无法构造缺路由分支")
+	}
 	b := newTestBeacon(t)
 	// 选一个「本平台支持」的类型，才能越过类型检查走到「缺路由」这一步。
 	fileType := "elf"
@@ -143,3 +146,15 @@ func TestExecutePluginNoRoute(t *testing.T) {
 // currentOS / currentArch 是 runtime 的薄包装（测试里避免直接引 runtime）。
 func currentOS() string   { return runtimeGOOS }
 func currentArch() string { return runtimeGOARCH }
+
+// TestPEExecutionMode 校 PE（bof-pe）插件执行方式的选择：
+// 独立 exe（非反射）保留子进程隔离；反射/注入实例回退进程内执行（避免用
+// os.Executable() 把宿主 exe 拉起来）。
+func TestPEExecutionMode(t *testing.T) {
+	if got := peExecutionMode(false); got != peExecIsolated {
+		t.Fatalf("非反射实例应走子进程隔离：%v", got)
+	}
+	if got := peExecutionMode(true); got != peExecInProcess {
+		t.Fatalf("反射/注入实例应回退进程内执行：%v", got)
+	}
+}

@@ -11,8 +11,8 @@ package main
 // 绕开 360/EDR 对 OpenProcess/VirtualAllocEx/WriteProcessMemory/CreateRemoteThread
 // 的用户态挂钩；非 x64 退回 kernel32。
 //
-// 结论性说明：0xA3/0xB4 只在 windows/amd64 上真正可用（x64 shellcode 注入 64 位
-// 进程）。32 位 Windows 构建编译通过但不声明/不执行该能力，如实回报不支持。
+// x64 后门可注入 x64 与 WOW64 x86 目标；386 后门只注入 x86 目标。
+// 其它 Windows 架构构建不声明/不执行该能力，如实回报不支持。
 
 import (
 	"fmt"
@@ -20,9 +20,11 @@ import (
 	"syscall"
 )
 
-// processInjectSupported 返回本平台能否真正执行 0xA3/0xB4：仅 windows/amd64。
+// processInjectSupported 返回本平台能否真正执行 0xA3/0xB4：windows/amd64 与
+// windows/386。x64 可注入 x64/WOW64 x86；386 只注入 x86（载荷 PE 机器校验在
+// 反射加载器内完成）。
 func processInjectSupported() bool {
-	return runtime.GOARCH == "amd64"
+	return runtime.GOARCH == "amd64" || runtime.GOARCH == "386"
 }
 
 // terminateProcess 终止指定 PID（0xAA）。

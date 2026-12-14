@@ -24,6 +24,13 @@ import (
 // testPayloadCredential 是形状合法的一次性凭据（16 字节 hex）。
 const testPayloadCredential = "00112233445566778899aabbccddeeff"
 
+// overRangePID 返回比 maxProcessPID 大 1 的值；32 位 int 无法表示该值，调用方
+// 只在 strconv.IntSize == 64 时使用（用变量避免 32 位编译期常量溢出）。
+func overRangePID() int {
+	v := int64(maxProcessPID) + 1
+	return int(v)
+}
+
 // testPayloadSHA 是形状合法的载荷摘要（不命中任何真实载荷）。
 var testPayloadSHA = strings.Repeat("ab", 32)
 
@@ -43,11 +50,18 @@ func TestSelfProtectPID(t *testing.T) {
 	}{
 		{"PID 0", 0, "windows"},
 		{"负 PID", -7, "linux"},
-		{"超出平台范围", maxProcessPID + 1, "windows"},
 		{"自身 PID（windows）", self, "windows"},
 		{"自身 PID（linux）", self, "linux"},
 		{"Windows 系统 PID 4", 4, "windows"},
 		{"Linux init PID 1", 1, "linux"},
+	}
+	if strconv.IntSize == 64 {
+		// 32 位 int 无法表示 maxProcessPID+1；该用例只在 64 位测试进程上验证。
+		rejected = append(rejected, struct {
+			name string
+			pid  int
+			goos string
+		}{"超出平台范围", overRangePID(), "windows"})
 	}
 	for _, c := range rejected {
 		if err := selfProtectPID(c.pid, self, c.goos); err == nil {
@@ -165,21 +179,24 @@ func TestParsePayloadTask(t *testing.T) {
 		tcpproto.TaskProcessClone, self, "linux"); err == nil || !strings.Contains(err.Error(), "init") {
 		t.Fatalf("Linux PID 1 应被拒绝：%v", err)
 	}
-	if _, err := parsePayloadTask(
-		payloadContent("h:1", "/pull/abc", testPayloadCredential, strconv.Itoa(maxProcessPID+1), testPayloadSHA),
-		tcpproto.TaskProcessClone, self, "windows"); err == nil || !strings.Contains(err.Error(), "范围") {
-		t.Fatalf("超出范围的 PID 应被拒绝：%v", err)
+	if strconv.IntSize == 64 {
+		if _, err := parsePayloadTask(
+			payloadContent("h:1", "/pull/abc", testPayloadCredential, strconv.Itoa(overRangePID()), testPayloadSHA),
+			tcpproto.TaskProcessClone, self, "windows"); err == nil || !strings.Contains(err.Error(), "范围") {
+			t.Fatalf("超出范围的 PID 应被拒绝：%v", err)
+		}
 	}
 }
 
 // TestProcessInjectPlatformCapability 校平台能力判定与 caps 口径一致。
 func TestProcessInjectPlatformCapability(t *testing.T) {
-	want := runtime.GOOS == "windows" && runtime.GOARCH == "amd64"
+	want := runtime.GOOS == "windows" && (runtime.GOARCH == "amd64" || runtime.GOARCH == "386")
 	if got := processInjectSupported(); got != want {
 		t.Fatalf("processInjectSupported() = %v，期望 %v（%s/%s）",
 			got, want, runtime.GOOS, runtime.GOARCH)
 	}
-	if reason := processInjectUnsupportedReason(); !strings.Contains(reason, "windows/amd64") {
+	if reason := processInjectUnsupportedReason(); !strings.Contains(reason, "windows/amd64") ||
+		!strings.Contains(reason, "windows/386") {
 		t.Fatalf("不支持原因应说明平台口径：%q", reason)
 	}
 }

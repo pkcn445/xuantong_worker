@@ -15,7 +15,6 @@ package main
 
 import (
 	"errors"
-	"runtime"
 	"syscall"
 	"unsafe"
 )
@@ -58,13 +57,13 @@ func collectProcessesNt() ([]procEntry, error) {
 		e := procEntry{
 			PID:     int32(pid),
 			PPID:    int32(ppid),
-			Arch:    runtime.GOARCH,
 			Session: int32(session),
 		}
 		if nameLen > 0 && nameLen <= 520 && nameBuf >= base && nameBuf+uintptr(nameLen) <= end {
 			e.Name = utf16At(nameBuf, int(nameLen))
 		}
 		if h, err := winOpenProcess(pid, processQueryLimitedInfo); err == nil {
+			e.Arch = winArchHandle(h)
 			e.Path = processImagePath(pid, h)
 			e.User = processUser(h)
 			syscall.CloseHandle(h)

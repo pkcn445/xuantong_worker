@@ -28,7 +28,9 @@ bin/
 .env.*
 SDK
 .build
-docs
+# docs/ 下的本地实测报告与临时脚本不入库；只放行跨监听器的开发指南
+docs/*
+!docs/tcp-listener-evasion-guide.md
 
 # 本机构建缓存（Go build cache / 临时目录）
 .gocache/

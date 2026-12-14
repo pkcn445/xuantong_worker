@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"net"
 	"os"
 	"path/filepath"
@@ -85,6 +86,86 @@ func TestConfigLifecycle(t *testing.T) {
 	}
 }
 
+// TestJitterDefaultWhenOmitted 校 jitter_percent 的缺省语义：
+//   - 省略：applyDefaults 补缺省 20（与 -init / 生成器注入 / 文档一致）；
+//   - 显式 0：保留「关闭抖动」（jittered 在 pct=0 时原样返回），不被缺省值覆盖；
+//   - 越界：仍夹取到 [0, maxJitterPercent]。
+func TestJitterDefaultWhenOmitted(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "beacon.json")
+
+	// 省略 jitter_percent：补 20；显式 sleep_seconds 保留。
+	omitted := `{"listener_addr":"127.0.0.1:27901","psk":"` + testPSKHex + `","sleep_seconds":7}`
+	if err := os.WriteFile(path, []byte(omitted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, created, err := loadConfig(path, override{})
+	if err != nil || created {
+		t.Fatalf("装载省略 jitter 的配置失败：%v created=%v", err, created)
+	}
+	if cfg.JitterPercent != defaultJitterPercent {
+		t.Fatalf("省略 jitter_percent 应补 %d，实际 %d", defaultJitterPercent, cfg.JitterPercent)
+	}
+	if cfg.SleepSeconds != 7 {
+		t.Fatalf("显式 sleep_seconds 被改写：%d", cfg.SleepSeconds)
+	}
+
+	// 显式 0：保留关闭抖动语义。
+	explicitZero := `{"listener_addr":"127.0.0.1:27901","psk":"` + testPSKHex + `","jitter_percent":0}`
+	if err := os.WriteFile(path, []byte(explicitZero), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, created, err = loadConfig(path, override{})
+	if err != nil || created {
+		t.Fatalf("装载显式 0 的配置失败：%v created=%v", err, created)
+	}
+	if cfg.JitterPercent != 0 {
+		t.Fatalf("显式 jitter_percent=0 应保留 0（关闭抖动），实际 %d", cfg.JitterPercent)
+	}
+
+	// 越界值夹取到上限。
+	clamped := `{"listener_addr":"127.0.0.1:27901","psk":"` + testPSKHex + `","jitter_percent":500}`
+	if err := os.WriteFile(path, []byte(clamped), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err = loadConfig(path, override{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.JitterPercent != maxJitterPercent {
+		t.Fatalf("jitter_percent 应夹取到 %d，实际 %d", maxJitterPercent, cfg.JitterPercent)
+	}
+
+	// 嵌入配置（builder 注入的 JSON）省略 jitter 时同样补 20。
+	embedded := `{"listener_addr":"127.0.0.1:27901","psk":"` + testPSKHex + `"}`
+	ecfg, err := decodeEmbeddedConfig(base64.StdEncoding.EncodeToString([]byte(embedded)))
+	if err != nil {
+		t.Fatalf("解码嵌入配置失败：%v", err)
+	}
+	ecfg.applyDefaults()
+	if ecfg.JitterPercent != defaultJitterPercent {
+		t.Fatalf("嵌入配置省略 jitter_percent 应补 %d，实际 %d", defaultJitterPercent, ecfg.JitterPercent)
+	}
+	// 走 loadConfig 的嵌入配置分支（与运行期完全一致的路径）：不读盘、补默认值。
+	oldEmbedded := embeddedConfig
+	embeddedConfig = base64.StdEncoding.EncodeToString([]byte(embedded))
+	defer func() { embeddedConfig = oldEmbedded }()
+	loaded, created, err := loadConfig(filepath.Join(dir, "never-read.json"), override{})
+	if err != nil || created {
+		t.Fatalf("装载嵌入配置失败：%v created=%v", err, created)
+	}
+	if loaded.JitterPercent != defaultJitterPercent || loaded.SleepSeconds != defaultSleepSeconds {
+		t.Fatalf("嵌入配置缺省值不符：%+v", loaded)
+	}
+
+	// 直接构造的配置（未经 JSON）走同一缺省逻辑。
+	direct := &config{ListenerAddr: "127.0.0.1:27901", PSK: testPSKHex}
+	direct.applyDefaults()
+	if direct.SleepSeconds != defaultSleepSeconds || direct.JitterPercent != defaultJitterPercent {
+		t.Fatalf("applyDefaults 后缺省值不符：%+v", direct)
+	}
+}
+
 // TestConfigRejectsBadPSK 校首次生成时缺 PSK / 非法 PSK 直接报错。
 func TestConfigRejectsBadPSK(t *testing.T) {
 	dir := t.TempDir()
@@ -119,8 +200,16 @@ func TestNewBeacon(t *testing.T) {
 			t.Fatalf("caps 缺少 %s：%q", want, b.host.Caps)
 		}
 	}
-	if runtime.GOOS == "windows" && !strings.Contains(b.host.Caps, "bof_pe_v1") {
-		t.Fatalf("Windows 上应声明 bof_pe_v1：%q", b.host.Caps)
+	if runtime.GOOS == "windows" {
+		for _, want := range []string{"proc_arch_v1", "proc_inject_v1", "proc_clone_v1"} {
+			if !strings.Contains(b.host.Caps, want) {
+				t.Fatalf("Windows 上应声明 %s：%q", want, b.host.Caps)
+			}
+		}
+		hasBofPe := strings.Contains(b.host.Caps, "bof_pe_v1")
+		if (runtime.GOARCH == "amd64") != hasBofPe {
+			t.Fatalf("bof_pe_v1 只应在 amd64 上声明（GOARCH=%s）：%q", runtime.GOARCH, b.host.Caps)
+		}
 	}
 	if runtime.GOOS == "linux" && !strings.Contains(b.host.Caps, "linux_memfd_v1") {
 		t.Fatalf("Linux 上应声明 linux_memfd_v1：%q", b.host.Caps)

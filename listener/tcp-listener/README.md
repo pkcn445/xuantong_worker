@@ -8,8 +8,35 @@
 master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901（XTLP/1，AES-256-GCM）──▶ 后门
 ```
 
-- 当前版本：**1.8.2**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
+- 当前版本：**1.9.0**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
 - 安装包：`xt-package/1` 标准包，发布在 [`listener_tcp` release](https://github.com/pkcn445/xuantong_worker/releases)；安装说明见 [`packaging/README-package.md`](packaging/README-package.md)
+
+### 1.9.0 变更摘要
+
+- **注入/克隆载荷支持 x86 目标**：`windows_shellcode` 在 `windows/amd64` 与
+  `windows/386` 目标上均可生成（菜单启用、按 `arch` 现场编译对应后门，PE32+/PE32
+  整份映像转 hex）；产物元数据架构段使用实际目标架构。`windows/arm64` 与 Linux
+  仍禁用并给出可读原因。
+- **配套后门 x86 注入/克隆**：x64 后门可向 WOW64 x86 目标注入/克隆 PE32 载荷，
+  386 后门向 x86 目标注入/克隆 PE32；`proc_inject_v1` / `proc_clone_v1` 在
+  windows/386 构建上同样声明；进程快照逐进程上报真实架构（`x86`/`x64`，
+  `proc_arch_v1`）；BOF / bof-pe 插件仍仅 windows/amd64 后门支持。
+- **master 按目标进程架构自动选型**：`host.inject` / `host.clone` 依据目标进程架构
+  向本节点请求 `amd64` 或 `386` 的 `windows_shellcode`；x64 主机可覆盖 x64 与
+  x86 目标，x86 主机仅覆盖 x86 目标。
+
+### 1.8.3 变更摘要
+
+- **生成载荷注入完整配置**：`trojan` / `windows_shellcode` / 横向叶子从文件节点
+  `meta_json` 写入 `file_node.plugin_route`（0xA8 / 0xA5）与 `file_node.push_route`
+  （0xA6），并补齐 `sleep_seconds` / `jitter_percent` / `startup_delay_seconds` /
+  `sleep_mask_heap` 默认值；缺路由时生成直接失败，不再产出插件/文件面不可用的载荷。
+- **注入实例功能对齐正常二进制模板**：嵌入配置下 `-run-plugin`（bof-pe 子进程隔离）
+  仍可达；反射/注入实例识别后 bof-pe 回退进程内执行并接入 0xAB 治理，不再把宿主 exe
+  当子进程拉起；反射实例不再调用 `hideConsoleWindow()` 影响宿主控制台。`-mask-test`
+  仍只在手工空配置构建中可用（避免自检 marker/调试串进入生成载荷）。
+- **修复** shellcode 注入实例 0xA8 报「未配置插件拉取路由（file_node.plugin_route）」
+  以及生成载荷 PE 插件隔离失效（子进程退化成普通 beacon）的问题。
 
 ### 1.8.2 加固摘要
 
@@ -21,6 +48,8 @@ master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901�
   Sleep Mask（映像与堆加密，空闲启用/任务期间降级）、0xA2 进程快照无子进程、
   Win7 掩码线程栈/TEB 竞态修复。
 - 详细设计与验证见 [`beacons/beacon-tcp/HARDENING.md`](beacons/beacon-tcp/HARDENING.md)。
+- 面向后续监听器的复用指南、实测边界与验收检查单见
+  [`docs/tcp-listener-evasion-guide.md`](../../docs/tcp-listener-evasion-guide.md)。
 
 ## 0. 目录与 SDK 的关系
 
@@ -53,7 +82,7 @@ listener/tcp-listener/
   README.md              # 本文件（协议、构建、能力、配置、限制）
   VERSION CHANGELOG.md   # 节点版本与变更记录
   main.go  service.go …  # 节点实现（package main）
-  shellcode.go           # Windows x64 注入载荷（PE 映像 hex，供 0xB4/0xA3）
+  shellcode.go           # Windows x64/x86 注入载荷（PE 映像 hex，供 0xB4/0xA3）
   *_test.go              # 单元 / 协议 / 集成测试
   go.mod  go.sum         # 独立 Go module（xuantong/tcplistener）
   config.example.json    # 节点配置（config.json）无密钥模板
@@ -69,7 +98,7 @@ listener/tcp-listener/
     stage1/              #   极小分阶段 shellcode（可选投放器）
 ```
 
-注入/克隆载荷是**编译产物（windows/amd64 PE 映像）的 hex 文本**：后门取件后
+注入/克隆载荷是**编译产物（windows/amd64 或 windows/386 PE 映像）的 hex 文本**：后门取件后
 校 sha256、解码，并按 PE 反射加载注入目标进程（不落盘、不依赖外部 shellcode
 工具链）。本节点不携带第三方 donut/PE 解析代码，只依赖 SDK 与标准库。
 
@@ -104,6 +133,7 @@ go test ./...
 # 配套后门：Windows（Win7 用 go 1.20 交叉编译）/ Linux
 cd beacons/beacon-tcp
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 /path/to/go1.20/bin/go build -trimpath -ldflags "-s -w" -o dist/beacon.exe .
+GOOS=windows GOARCH=386 CGO_ENABLED=0 /path/to/go1.20/bin/go build -trimpath -ldflags "-s -w" -o dist/beacon-386.exe .
 CGO_ENABLED=0 GOOS=linux go build -o dist/beacon .
 
 # 线协议模块自检
@@ -117,11 +147,11 @@ cd ../tcpproto && go test ./...
 cd listener/tcp-listener
 bash packaging/package.sh
 # 产物：
-#   dist/listener_tcp-v1.8.2-linux-amd64.tar.gz
+#   dist/listener_tcp-v1.9.0-linux-amd64.tar.gz
 #   dist/SHA256SUMS.txt
 
 # 目标机上：
-tar -xzf listener_tcp-v1.8.2-linux-amd64.tar.gz
+tar -xzf listener_tcp-v1.9.0-linux-amd64.tar.gz
 cd tcp-listener
 sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
 
@@ -202,14 +232,14 @@ cat /opt/xuantong/tcp-listener/key.txt
 | `ConsoleExec` | ✅ | `hosts` / `sessions` / `stats` / `kick <host>` / `payload`（见 §7）；`help` 由 SDK 渲染 |
 | payload 下载服务（控制台命令） | ✅ | CS Scripted Web Delivery 风格：`payload <端口>` 开放下载端口并返回 PowerShell 上线指令，范围只在节点自身（不新增 RPC / 不改 master / 不进能力清单） |
 | `HostExec` | ✅ | 固定 `shell`（0xA1）、`execute`（0xB2）；扩展 `sleep`（0x002）、`dir`（0xA4）、`proc`（0xA2）、`plugin list` / `plugin kill <编号>`（0xAB）、`peers`（本地输出） |
-| `plugin.load` | ✅（含后门执行） | 监听器对 0xA8 完全透明、凭据段脱敏；配套后门负责取件与 bof/pe/elf/exe 执行 |
+| `plugin.load` | ✅（含后门执行） | 监听器对 0xA8 完全透明、凭据段脱敏；配套后门负责取件与 bof/pe/elf/exe 执行（bof/pe 仅 windows/amd64 后门支持，见 §10） |
 | 文件投递 / 回传（0xA5 / 0xA6） | ✅（含后门执行） | 节点只做不透明中转；后门走拉取落地 / 推送回传（需 file 节点路由配置） |
 | 横向链路（4 个可选方法） | ✅（按配置开关） | `tcp.json` 的 `lateral.enabled=true` 时启用；未启用时回 `UNIMPLEMENTED`、不声明能力（fail-closed）。见 §6 |
-| Builder / 载荷生成 | ✅（常驻） | 常驻装配、不依赖横向链路开关：需要 Go 工具链与后门源码树（安装包自带 `beacons/beacon-tcp`）；缺任一项时菜单返回 `available=false` + 可读原因，注入/克隆仍由 master 按主机 caps fail-closed 门控。载荷菜单含 `trojan`、`lateral_leaf` 与 **`windows_shellcode`**（注入/克隆载荷，见 §5.1） |
+| Builder / 载荷生成 | ✅（常驻） | 常驻装配、不依赖横向链路开关：需要 Go 工具链与后门源码树（安装包自带 `beacons/beacon-tcp`）；缺任一项时菜单返回 `available=false` + 可读原因，注入/克隆仍由 master 按主机 caps fail-closed 门控。载荷菜单含 `trojan`、`lateral_leaf` 与 **`windows_shellcode`**（注入/克隆载荷，按 `arch` 支持 windows/amd64 与 windows/386；见 §5.1） |
 | 插件治理（0xAB） | ✅（含后门执行） | 后门维护运行中插件登记表并响应 `list` / `kill\|<编号>`；后门声明 `plugin_ctl_v1` 后节点才放行 |
 | 超级终端（0xB3 / `dp_key_v1`） | ✅（含后门执行） | 监听器对 0xB3 只是不透明中转；后门声明 `dp_key_v1` 并直连 pty 节点的终端 WebSocket（字节流不经本节点/master） |
 | 终止进程（0xAA / `host.proc.kill`） | ✅（含后门执行） | 后门声明 `proc_kill_v1` 后 master 才下发；后门自身 PID / 系统 PID 双端护栏 |
-| 注入 Shellcode（0xB4 / `host.inject`） | ✅（含后门执行） | 需 Windows x64 主机 + 后门 `proc_inject_v1` + 所选 file 节点；master 现场调 `GeneratePayload(windows_shellcode)` 生成载荷并推 file 节点，再下发五段任务（见 §5.1） |
+| 注入 Shellcode（0xB4 / `host.inject`） | ✅（含后门执行） | 需 Windows 主机（x64 主机支持 x64/x86 目标，x86 主机仅 x86 目标）+ 后门 `proc_inject_v1` + 所选 file 节点；master 按目标架构调 `GeneratePayload(windows_shellcode, arch=amd64\|386)` 生成载荷并推 file 节点，再下发五段任务（见 §5.1） |
 | 进程克隆（0xA3 / `host.clone`） | ✅（含后门执行） | 同上，另需后门 `proc_clone_v1`；以模板进程映像克隆新进程并注入载荷 |
 | 端口转发（0xB5 / `proxy.forward.create`） | ✅（含后门/代理节点协作） | 转发由代理节点（`proxy/v1`）承载，本节点只把 master 拼好的 0xB5 六段原样中转；后门声明 `proxy_stream_key_v1`（socks5 另需 `proxy_socks_v1`）后 master 才下发 |
 | 文件治理（0xA7 / 0xA9 / 0xB0 / 0xB1） | ✅（含后门执行） | 删除 / 压缩 / 改名 / 建目录，节点只做不透明中转；`host.file.delete` 等操作在 master 侧按危险操作审批 |
@@ -225,23 +255,33 @@ cat /opt/xuantong/tcp-listener/key.txt
 | 操作 | master 侧编排 | 本节点侧 | 后门侧 |
 |---|---|---|---|
 | 终止进程 `host.proc.kill` | 校验主机在线 + `proc_kill_v1` + PID 不在保护名单 → 下发 0xAA | 入队（内容=PID） | 终止目标 PID，回执 |
-| 注入 `host.inject` | 校验 Windows x64 + `proc_inject_v1` + file 节点 → 铸发推送凭据并在**本节点** `GeneratePayload(windows_shellcode)` → 确认产物 → 铸发 PULL 凭据 → 下发 0xB4 五段 | 编译 windows/amd64 后门 → 整份 PE 转 hex 文本 + 推送（产物落 file 节点）；入队 0xB4（凭据段脱敏） | 按 HTTP 拉取路由取回 hex → sha256 校验 → 解码 → PE 反射加载（重定位/导入表修复 + 入口线程）注入 |
-| 进程克隆 `host.clone` | 同上（`proc_clone_v1`，下发 0xA3） | 同上 | 取模板进程完整映像路径 → 创建同名新进程 → 注入同一份载荷 |
+| 注入 `host.inject` | 校验 Windows 主机与目标进程架构（x64/x86）+ `proc_inject_v1` + file 节点 → 铸发推送凭据并在**本节点** `GeneratePayload(windows_shellcode, arch=amd64\|386)` → 确认产物 → 铸发 PULL 凭据 → 下发 0xB4 五段 | 按目标架构编译 windows/amd64 或 windows/386 后门 → 整份 PE 转 hex 文本 + 推送（产物落 file 节点）；入队 0xB4（凭据段脱敏） | 按 HTTP 拉取路由取回 hex → sha256 校验 → 解码 → PE 反射加载（PE32+ → x64 目标、PE32 → x86/WOW64 目标；重定位/导入表修复 + 入口线程）注入 |
+| 进程克隆 `host.clone` | 同上（`proc_clone_v1`，下发 0xA3） | 同上 | 取模板进程完整映像路径与匹配架构 → 创建同名新进程 → 注入同一份载荷 |
 | 端口转发 `proxy.forward.create` | 在代理节点 `CreateForward` → 拿到控制 WS 地址与 16 位 key → 下发 0xB5 六段 | 入队（第 2 段转发 key 脱敏） | 出站连代理节点控制 WS → 收到 open 帧后为目标拨号并开数据 WS 双向转发（字节流不经本节点/master） |
 | 文件删除 `host.file.delete` | 危险操作审批 → 下发 0xA7 | 入队（内容=路径） | 删除目标文件 |
 
 `windows_shellcode` 的产物语义（与平台内置监听器一致）：
 
-- 载荷 = 编译 `beacon_src` 得到的 windows/amd64 可执行文件，整份 PE 映像以
-  **hex 文本**推给文件节点（sha256 / size 都按 hex 文本算）；后门取件后按 PE
-  **反射加载**注入（`VirtualAllocEx` + 基址重定位 + 导入表修复 + 入口线程），
-  Windows 7（含 RTM）可用；
+- 载荷 = 按目标架构编译 `beacon_src` 得到的 windows/amd64 或 windows/386 可执行
+  文件，整份 PE 映像以 **hex 文本**推给文件节点（sha256 / size 都按 hex 文本算）；
+  后门取件后按 PE **反射加载**注入（`VirtualAllocEx` + 基址重定位 + 导入表修复 +
+  入口线程），Windows 7（含 RTM）可用；
+- 目标架构由 `GeneratePayloadReq.arch` 决定：`amd64` → PE32+（x64 进程），`386` →
+  PE32（x86 进程，含 64 位系统上 WOW64 运行的 32 位目标）；菜单在 windows/arm64
+  与非 Windows 目标上禁用并给出原因；推送元数据 `extra` 的架构段为实际 `arch`
+  （`operator|amd64|beacon_id` / `operator|386|beacon_id`）；
 - 同一份字节推**两处**：后门产物分区（trojan 凭据，登记溯源元数据，回填
   `object_key`）与常驻/中转分区（shellcode 凭据，回填 `shellcode_object_key`）；
   master 的注入编排用后者做存在性校验与 PULL 凭据铸发；
-- 编译配置经 `-overlay` 注入（不走 argv）：回连地址、PSK、以及**本次构建独立
-  的随机 `beacon_id`**——注入/克隆出来的实例必须能作为独立主机上线，与在跑的
-  后门同 id 时台账不会新增主机；
+- 编译配置经 `-overlay` 注入（不走 argv），与手工 `beacon.json` 对齐：回连地址、
+  PSK、**本次构建独立的随机 `beacon_id`**、运行参数（sleep/jitter/启动延迟/
+  睡眠混淆堆模式）以及**文件节点路由**（`file_node.plugin_route` / `push_route`，
+  来自 `file_meta_json` 的 `routes[1]` / `routes[2]`）。注入/克隆出来的实例必须
+  能作为独立主机上线，同时具备与常规二进制相同的 0xA8 插件、0xA5 投递、0xA6
+  回传能力；缺路由的生成请求会被拒绝，不再产出功能残缺的载荷；
+- 注入实例的 bof-pe 插件（仅 windows/amd64 后门支持）：独立 exe 仍走子进程隔离；反射/注入实例因
+  `os.Executable()` 指向宿主 exe，回退到进程内执行（接入 0xAB 输出/kill/单会话位），
+  已知限制见 §10 与 `beacons/beacon-tcp/HARDENING.md`；
 - 载荷只驻留内存/文件节点，不在节点本地留存；错误信息不含凭据、路由与 PSK。
 
 依赖与门控（fail-closed）：
@@ -249,8 +289,12 @@ cat /opt/xuantong/tcp-listener/key.txt
 - 载荷生成（Builder）与注入/克隆编排**不依赖横向链路开关**：安装包内置配套后门
   源码树时，只要 Go 工具链可用即可在 master「载荷生成」直接生成；`lateral.enabled`
   只控制横向中继链路本身；
-- 注入/克隆需要主机为 **Windows x64**、后门声明 `proc_inject_v1` / `proc_clone_v1`，
+- 注入/克隆需要 **Windows 主机**、后门声明 `proc_inject_v1` / `proc_clone_v1`，
   且操作员在 master 选择一个可用的文件管理节点；任一项不满足 master 会在下发前拒绝；
+- 注入/克隆按目标进程架构选载荷：x64 主机可注入/克隆 x64（`amd64`）与 x86（`386`）
+  目标；x86 主机仅支持 x86 目标（x86 主机 + x64 目标会被拒绝并给出可读原因）；新后门
+  通过 `proc_arch_v1` 逐进程上报 `x86`/`x64`，旧后门未声明时回退按主机 `cpu` 选择；
+  目标 PID 不在最近一次进程快照或架构缺失时要求刷新进程列表；
 - 端口转发需要代理节点声明的模式能力与后门 caps（`proxy_stream_key_v1`，
   `mode=socks5` 另需 `proxy_socks_v1`；`transport=lateral` 还要主机是内网叶子
   且后门 `proxy_relay_v1`，本 TCP 后门当前只实现 `direct`）；
@@ -408,17 +452,33 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
     `go`）；Windows 7 目标另需 `target_go_bin` 的 go 1.20。需要自定义后门源码时
     用 `XT_BUILDER_BEACON_SRC` / `lateral.builder.beacon_src` 覆盖。
 11. **注入 / 克隆载荷依赖后门源码树 + Windows 工具链**：`windows_shellcode` 由本节点
-    现场编译 `beacon_src` 并把整份 PE 转成 hex 文本；`lateral.builder.go_bin`（或
-    `target_go_bin`）不可用时注入/克隆在 master 侧会拿到可读的生成失败原因。
-    产物比常规载荷大（Go 后门 6 MB → hex 文本约 12 MB），取件与注入在目标机上需要
-    数秒；后门侧反射加载要求目标为 64 位进程（0xB4/0xA3 是 Windows x64 能力）。
-    旧版后门若不支持 PE 反射加载，节点仍会按任务协议下发，失败原因由后门如实回报。
+    现场按目标架构编译 `beacon_src`（`GOARCH=amd64|386`）并把整份 PE 转成 hex 文本；
+    `lateral.builder.go_bin`（或 `target_go_bin`）不可用时注入/克隆在 master 侧会拿到
+    可读的生成失败原因。产物比常规载荷大（Go 后门约 7–8 MB → hex 文本约 15 MB），
+    取件与注入在目标机上需要数秒；1.9.0 起后门侧反射加载支持 x64 与 x86
+    目标（x64 主机可注入/克隆 x64 与 x86/WOW64 进程，x86 主机仅支持 x86 目标；
+    旧版后门/旧载荷仍仅 x64）。旧版后门若不支持对应架构的 PE 反射加载，节点仍会按
+    任务协议下发，失败原因由后门如实回报。生成时依赖 `file_meta_json` 写入
+    `file_node` 路由：缺少路由会直接失败，因此 master 必须传入可达文件节点的
+    `meta_json`（正常编排路径已满足）。
 12. **端口转发 `transport=lateral` 本节点通道未开放**：0xB5 的 `lateral` 传输要求
     后门把控制/数据 WS 经横向链路 `OPEN(connect)` 承载，本配套后门只实现 `direct`；
     master 只在主机是内网叶子且后门声明 `proxy_relay_v1` 时才会下发该组合，因此
     普通直连主机不受影响。
 13. **0xB5 只回执一次受理结果**：长驻转发在后台维护，后续「转发已建立 / 已关闭」
     只写节点日志；转发状态以代理节点的转发列表为准（`proxy.forward.list`）。
+14. **反射/注入实例的 bof-pe 插件是进程内执行**：反射加载的载荷没有独立 exe 可
+    拉起，`os.Executable()` 指向宿主进程，因此 bof-pe 回退为进程内映射执行（与
+    BOF 同一套 0xAB 治理/单会话位/超时语义）。代价是插件原生崩溃（非 Go panic）
+    可能带走宿主；独立 exe / 常规 trojan 仍优先子进程隔离。详见
+    `beacons/beacon-tcp/HARDENING.md` §2.6。
+15. **`payload` 下载服务（`stager`）生成的载荷仍不带 `file_node` 路由**：该服务
+    在节点控制台现场编译，没有 `file_meta_json` 上下文；用它投放的实例只具备基础
+    后门能力，0xA8/0xA5/0xA6 会如实报「未配置路由」。需要插件/文件面时请用
+    `implant.generate`（trojan）或注入/克隆编排生成载荷。
+16. **BOF / bof-pe 插件仍仅 windows/amd64 后门支持**：windows/386 后门声明
+    `proc_inject_v1` / `proc_clone_v1`，但不声明 `bof_pe_v1`；0xA8 的 bof/pe 类型在
+    386 后门上会如实回报平台不支持（elf 仍仅 Linux）。
 
 ## 11. 配套后门（随实现目录收录）
 
@@ -430,6 +490,7 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 | 步骤 | 命令（在 `beacons/beacon-tcp` 下） |
 |---|---|
 | 编译（Win7） | `GOROOT=/path/to/go1.20 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 /path/to/go1.20/bin/go build -trimpath -ldflags "-s -w" -o beacon.exe .` |
+| 编译（Win7 x86） | `GOROOT=/path/to/go1.20 GOOS=windows GOARCH=386 CGO_ENABLED=0 /path/to/go1.20/bin/go build -trimpath -ldflags "-s -w" -o beacon-386.exe .` |
 | 生成配置 | `beacon.exe -init -listener <节点>:27901 -psk <tcp.json 的 psk>` |
 | 常驻（Win7） | 计划任务 `XTBeacon`，`onstart`，`SYSTEM` |
 | 编译（Linux） | `CGO_ENABLED=0 GOOS=linux go build -o beacon .` |
@@ -440,13 +501,20 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 后门靠 `beacon.json` 的 `lateral.role` 决定横向角色（`parent` / `leaf`，不配就是直连后门）；
 叶子载荷通常不用手写配置：节点编译时把 `link_id` / `link_key` / 传输与方向注进二进制。
 
+> **嵌入配置与 `beacon.json` 等价**：生成载荷（trojan / 注入 / 克隆 / 横向叶子）
+> 的 `-overlay` 配置不再只有回连地址与 PSK，还包含 `sleep_seconds`、`jitter_percent`、
+> `startup_delay_seconds`、`sleep_mask_heap` 与 `file_node.plugin_route/push_route`；
+> 后门启动时嵌入配置**完全替代**旁置 `beacon.json`。嵌入配置下 `-run-plugin`
+> 仍可达（只识别内部参数，其余宿主 argv 一律忽略）；`-mask-test`
+> 仍只在手工空配置构建中可用（避免把自检 marker 保留进正式载荷）。
+>
 > 安装包内置 `beacons/`：安装器会把 `lateral.builder.beacon_src` 预填为
 > `<安装目录>/beacons/beacon-tcp`、自动探测 Go 填 `go_bin`，`work_dir` 缺省
 > `<安装目录>/build`；第三方部署后无需再放 SDK 示例即可在 master 直接生成载荷。
 >
 > 注入/克隆载荷由本节点 `GeneratePayload(payload=windows_shellcode)` 现场生成，
-> 后门侧按五段内容用 HTTP 拉取路由取回 hex、校验 sha256 后解码并按 PE 反射加载
-> 注入（Windows 7 可用）。
+> 按 `arch` 编译 `windows/amd64` 或 `windows/386` 后门；后门侧按五段内容用 HTTP
+> 拉取路由取回 hex、校验 sha256 后解码并按 PE 反射加载注入（Windows 7 可用）。
 
 > 1.8.0 起，`host.inject` / `host.clone` / `host.proc.kill` / `proxy.forward.create`
 > 与文件治理操作需要**对应版本的后门**如实声明下列 caps（master 按主机 caps
@@ -455,8 +523,9 @@ master 控制台的「主机详情」与「主机列表」直接展示这些字�
 > | caps | 对应任务 | 平台 |
 > |---|---|---|
 > | `proc_kill_v1` | 0xAA 终止进程 | Windows / Linux |
-> | `proc_inject_v1` | 0xB4 注入 Shellcode | 仅 Windows x64 |
-> | `proc_clone_v1` | 0xA3 进程克隆 | 仅 Windows x64 |
+> | `proc_inject_v1` | 0xB4 注入 Shellcode | Windows x64 / x86（按后门架构） |
+> | `proc_clone_v1` | 0xA3 进程克隆 | Windows x64 / x86（按后门架构） |
+> | `proc_arch_v1` | 进程快照逐进程上报 `x86`/`x64`（供注入/克隆按目标架构选型） | Windows x64 / x86 |
 > | `proxy_stream_key_v1` | 0xB5 端口转发（per-stream 密钥） | Windows / Linux |
 > | `proxy_socks_v1` | 0xB5 `mode=socks5` 动态目标 | Windows / Linux |
 
@@ -491,8 +560,15 @@ sh packaging/install.sh --render-only /tmp/tcp-render
 - 1.8.2：Windows 载荷默认无控制台窗口（GUI 子系统 + 子进程无窗口）、配套后门
   Sleep Mask 堆加密与 Nt 直调加固、Win7 掩码线程竞态修复；安装包新增
   `uninstall.sh`，`install.sh` 结束时打印节点注册/防火墙/载荷生成能力等下一步提示；
+- 1.8.3：生成载荷注入完整 `file_node` 路由与运行参数（修复注入实例 0xA8 插件
+  报「未配置插件拉取路由」）；嵌入配置下内部模式可达、反射实例 PE 插件进程内
+  回退、反射实例宿主控制台副作用门控；`applyDefaults` 补齐缺省 jitter=20；
+- 1.9.0：注入/克隆载荷支持 windows/386（x86）目标与按目标架构编译；配套后门支持
+  x86 注入/克隆与 PE32 反射加载、逐进程 `x86`/`x64` 架构上报（`proc_arch_v1`）；
+  master 按目标进程架构自动选择 `amd64`/`386` `windows_shellcode`；BOF/PE 插件仍仅
+  windows/amd64；
 - 本仓库收录时配套改动（不改变节点对外版本）：SDK 不再随仓库提交、打包/安装脚本
-  按 `xt-package/1` 重写、载荷编译的相对路径问题修复、编译集成用例支持 `XT_BEACON_SRC`。
+ 按 `xt-package/1` 重写、载荷编译的相对路径问题修复、编译集成用例支持 `XT_BEACON_SRC`。
 
 ## 许可证与免责声明
 

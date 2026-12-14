@@ -37,7 +37,7 @@ const protocolID = "tcp/v1"
 //
 // 关于进程治理（host.proc.kill / host.inject / host.clone）：后门侧实现
 // 0xAA / 0xB4 / 0xA3 并如实声明 proc_kill_v1 / proc_inject_v1 / proc_clone_v1；
-// master 按主机 caps 与平台（仅 Windows x64 注入/克隆）fail-closed 门控，
+// master 按主机 caps 与平台（Windows x64/x86 注入/克隆）fail-closed 门控，
 // 未声明对应 caps 的主机不会被下发，因此这里声明是安全的。
 //
 // 关于端口转发（proxy.forward.create）：转发由**代理节点**承载（proxy/v1），

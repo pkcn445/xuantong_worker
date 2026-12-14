@@ -3,6 +3,109 @@
 本文件记录本节点对外版本的变化。RPC 契约版本见 SDK 的 `xt-worker-contract/v1`
 （未变）；本节点自声明的协议标识是 `tcp/v1`，线协议版本见 `tcpproto`。
 
+## [1.9.0]
+
+### Added
+
+- **注入/克隆载荷支持 windows/386（x86）目标**：
+  - `windows_shellcode` 菜单在 `windows` + `amd64`/`386` 时启用；`windows/arm64`、
+    Linux 等其它目标仍置灰并给出可读原因，Help / disabled 文案更新为
+    「windows/amd64 与 windows/386」；
+  - `GeneratePayload(payload=windows_shellcode, os=windows, arch=386)` 按 `arch`
+    编译 `beacon_src`（`GOOS=windows GOARCH=386`），产物为整份 **PE32** 映像的 hex
+    文本（`xt-beacon-windows-386.exe` → `windows_shellcode-<纳秒>.hex`）；
+    `arch=amd64` 保持 PE32+ 行为不变；
+  - 推送元数据 `extra` 的架构段改为实际 `targetArch`
+    （`operator|amd64|beacon_id` / `operator|386|beacon_id`），修正此前硬编码
+    `amd64` 的问题；双分区推送、`file_node` 路由/运行参数注入、sha256/size 按 hex
+    文本计算等逻辑不变。
+- **配套后门（beacon-tcp）x86 注入/克隆与 PE32 反射加载**：
+  - `windows/386` 构建声明并实现 `proc_inject_v1` / `proc_clone_v1`：x64 后门可向
+    64 位系统上 WOW64 运行的 x86 目标注入/克隆 PE32 载荷，386 后门向 x86 目标
+    注入/克隆 PE32；PE32+ 仍走原 x64 路径，386 后门拒绝 PE32+ 载荷；
+  - 新增 PE32 反射加载（解析/映射、`HIGHLOW` 基址重定位、目标 32 位模块导入修复、
+    按节保护与远程线程）；0xA3 克隆 32 位模板时复用模板的 32 位模块基址；
+  - 进程快照 v2 的逐进程 `arch` 按真实进程架构上报 `x86`/`x64`（`IsWow64Process2`
+    优先、`IsWow64Process` 回退，兼容 Win7），新增 `proc_arch_v1` 能力；
+  - BOF / bof-pe 插件仍仅 windows/amd64 后门支持（386 后门不声明 `bof_pe_v1`）。
+
+### Changed
+
+- 注入/克隆按目标进程架构选载荷：x64 主机支持 x64（`amd64`）与 x86（`386`）目标，
+  x86 主机仅支持 x86 目标（x86 主机 + x64 目标拒绝并给出可读原因）；master 依据
+  目标 PID 的逐进程架构（`proc_arch_v1`）请求对应 `arch` 的 `windows_shellcode`；
+  旧后门未声明 `proc_arch_v1` 时按主机 `cpu` 回退；
+- 配套后门模板与 README 同步更新 x86 注入/克隆、载荷架构、能力门控与限制说明。
+
+### 校验
+
+- `gofmt -l .` 无输出；
+- `go vet ./...` 无告警；
+- `go test ./...`（listener/tcp-listener）通过：`windows_shellcode` 菜单在
+  `windows/amd64`、`windows/386` 启用，`windows/arm64` 与 Linux 禁用并带可读原因；
+  `GeneratePayload` 的 386 通过性/拒绝路径；`TestBuildWindowsShellcodeProducesHex`
+  真实编译 `windows/amd64` 与 `windows/386` 后门并校验 PE 架构（0x8664 / 0x14c）、
+  内嵌配置与 hex 产物；
+- 配套后门模板 `windows/amd64`、`windows/386` 编译通过，模板侧测试见
+  `beacons/beacon-tcp`。
+- 2026-12-15 win10_360（Win10 19045 + 360 14.0.1.1530）回归：x64 后门按 386 载荷
+  0xA3 克隆运行中的 `360leakfixer`（克隆 PID 6032 上线为 386 主机）；386 克隆后门
+  向原始运行中 `360leakfixer` 执行 0xB4 成功；x64 目标（notepad64）0xB4 自动选
+  amd64 成功；详见 `docs/win10_360_x86_injection_20261215.md`。
+
+## [1.8.3]
+
+### Added
+
+- **生成载荷注入完整后门配置（`file_node` 路由 + 运行参数）**：
+  - `trojan`、`windows_shellcode` 与横向叶子统一从 `GeneratePayloadReq.file_meta_json`
+    的 `routes` 数组提取 `plugin_route`（`RAPI[1]`，0xA8 插件取件 / 0xA5 文件投递）
+    与 `push_route`（`RAPI[2]`，0xA6 文件回传）写入编译期配置 `file_node`；
+  - 缺路由或 `file_meta_json` 非法时**直接返回 `ok=false` + 可读原因**，不再产出
+    「能上线、但插件/文件面全部不可用」的降级载荷（`stager` 不接文件面，保持可用）；
+  - 注入配置补齐 `sleep_seconds=5`、`jitter_percent=20`、`startup_delay_seconds=2`、
+    `sleep_mask_heap=auto`，与手工 `-init` 的 `beacon.json` 对齐（此前 `jitter` 实际为 0）。
+- 后门模板补齐「嵌入配置 / 注入实例」的功能对齐：
+  - 嵌入配置下仍可进入 `-run-plugin`（PE 插件子进程隔离）；启动早期用轻量参数
+    预解析识别内部模式，不再把宿主 argv 交给 `flag.Parse`；`-mask-test` 仍只在
+    手工空配置构建中可用（不放进嵌入分支，避免自检 marker/调试串进入生成载荷）；
+  - 新增反射/注入实例判定（`selfImageBase()` 与 `GetModuleHandleW(NULL)` 比较）；
+    反射实例的 bof-pe 插件回退到进程内执行，并接入 0xAB 输出/kill/单会话位治理，
+    不再用 `os.Executable()` 把宿主 exe 当成子进程拉起；
+  - 反射实例跳过 `hideConsoleWindow()`，避免 `FreeConsole` 摘掉宿主控制台。
+- `config.applyDefaults` 在省略 `jitter_percent` 时补 20（显式 0 保留「关闭抖动」）。
+
+### Fixed
+
+- 修复 **shellcode 注入实例 0xA8 插件加载报「本后门未配置插件拉取路由（beacon.json 的
+  file_node.plugin_route）」**：根因是监听器生成载荷时没有把文件节点路由写进嵌入配置。
+  此前生成的 trojan / 注入载荷需要旁置 `beacon.json` 才有插件与文件面能力。
+- 修复生成载荷的 **PE（bof-pe）插件子进程隔离失效**：嵌入配置的载荷此前跳过
+  `flag.Parse`，`-run-plugin` 子进程会退化成再起一个 beacon；反射/注入实例还会把
+  宿主 exe（如 `notepad.exe`/`svchost.exe`）当子进程启动。
+
+### 校验
+
+- 自动化：`gofmt -l .` 无输出；`go test ./...`（监听器 / 配套后门 / 线协议）通过；
+  `windows/amd64`、`windows/386`、`linux/amd64` 交叉编译通过；`go vet` 仅剩既有
+  `unsafe.Pointer` 告警（`-unsafeptr=false` 通过）。
+- 真实编译/E2E：嵌入配置下 `-run-plugin=pe` 子进程可执行真实 x64 PE 插件并回传
+  `XTRESULT`；手工构建 `-mask-test` 行为不变；真实反射注入的探针确认
+  `runningReflected()=true`（`selfImageBase` 与宿主模块基址不同，`os.Executable()`
+  指向宿主 exe）。
+- win10_360（192.168.178.174，360 主动防御开启、360 出站已隔离）实测：
+  - 生成载荷内嵌完整配置：`sleep_seconds=5`、`jitter_percent=20`、
+    `startup_delay_seconds=2`、`sleep_mask_heap=auto`、`file_node.plugin_route` /
+    `push_route` 均写入；
+  - 常规二进制（`implant.generate` trojan）：0xA8 BOF 插件、0xA8 PE 插件（子进程
+    隔离，插件 PID 与宿主 PID 不同）、0xA5 投递、0xA6 回传均成功；
+  - `host.inject`（0xB4 注入 notepad.exe）生成的新主机：0xA8 BOF 插件加载成功
+    （此前报「未配置插件拉取路由」的路径已打通）、0xA8 PE 插件进程内执行成功
+    （`BeaconGetProcessId` 与宿主 notepad PID 相同）、0xA5 / 0xA6 / 0xA1 / 0xAB
+    均成功；
+  - 360 隔离：107 条按程序出站阻断 + 1 条全局 TCP 80/443 阻断；16 次采样 + 终检
+    360 非监听 TCP 连接为 0，C2 端口可达。
+
 ## [1.8.2]
 
 ### Changed

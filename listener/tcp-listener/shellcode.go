@@ -1,8 +1,8 @@
 package main
 
-// Windows x64 注入载荷生成（注入 0xB4 / 克隆 0xA3 的产物）。
+// Windows 注入载荷生成（注入 0xB4 / 克隆 0xA3 的产物；支持 amd64 与 386）。
 //
-// 链路：监听器把 beacon 源码树编译成 windows/amd64 可执行文件（配置经 overlay
+// 链路：监听器把 beacon 源码树编译成 windows/amd64 或 windows/386 可执行文件（配置经 overlay
 // 注入：数据面回连地址、PSK、本次构建独立的主机标识），再把**整份 PE 映像**以
 // hex 文本作为载荷，经 push_grants 推到文件节点。
 //
@@ -36,7 +36,7 @@ type shellcodeArtifact struct {
 	sizeBytes int64
 }
 
-// buildWindowsShellcode 把已编译的 windows/amd64 可执行文件转换成注入载荷。
+// buildWindowsShellcode 把已编译的 windows 可执行文件（amd64 或 386）转换成注入载荷。
 //
 // 产物是 PE 映像的 hex 文本（小写）：0xB4/0xA3 任务内容里的 sha256 也是按这份
 // 文本计算的；后门在解码成二进制之前先校验摘要，避免注入被篡改/截断的载荷。
