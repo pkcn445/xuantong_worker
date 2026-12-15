@@ -49,14 +49,14 @@ listener/
 
 | 目录 | 协议 / 规范标识 | 说明 |
 |---|---|---|
-| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 **1.9.1**：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传、注入/克隆/终止进程/端口转发/文件治理、横向链路与载荷生成；**生成的 Windows 载荷默认无控制台窗口（GUI 子系统）**，配套后门为 Nt 直调 + Sleep Mask（映像/堆加密）+ 子进程无窗口加固；**1.9.1 睡眠混淆竞态加固，并让生成载荷默认关闭睡眠混淆以规避上线后偶发掉线**（`0xC0000005`/`0xC0000096`/`0xC000001D`/`0xC0000409`；预挂起其它线程、线程集合校验、整段线程栈排除、挂起后静置；`tcp.json` 的 `lateral.builder.enable_sleep_mask=true` 可显式开启）；1.8.3 起生成载荷（含注入/克隆用的 `windows_shellcode`）内嵌完整的 `file_node` 插件/文件面路由与运行参数，嵌入配置下内部模式可达、反射实例 bof-pe 插件进程内回退，功能与常规二进制模板对齐；**1.9.0 起注入/克隆支持 Windows x86（386）目标**：`windows_shellcode` 按目标进程架构生成 amd64/386 载荷，配套后门逐进程上报 `x86`/`x64`（`proc_arch_v1`）并新增 PE32 反射加载，master 在 `host.inject`/`host.clone` 时按目标位宽自动选型（x64 主机覆盖 x64/x86，386 主机仅 x86；目标需在最近一次进程快照中）；**配套后门源码（`beacons/beacon-tcp/`）与线协议模块（`beacons/tcpproto/`）随实现目录收录并打进安装包**，第三方装完即可直接用节点生成载荷。安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
+| [`listener/tcp-listener/`](listener/tcp-listener/) | `tcp/v1`（XTLP/1 over TCP） | TCP 监听器节点 **1.9.2**：主机台账与任务队列、节点控制台（含 payload 下载服务）、后门指令集、文件投递/回传、注入/克隆/终止进程/端口转发/文件治理、横向链路与载荷生成；**生成的 Windows 载荷默认无控制台窗口（GUI 子系统）**，配套后门为 Nt 直调 + Sleep Mask（映像/堆加密）+ 子进程无窗口加固；**1.9.2 参考 Cobalt Strike 改为 in-thread Sleep Mask**（调用方线程直接加密→休眠→解密，不再创建掩码线程；默认堆模式 `auto→needles`，`full` 仅显式 opt-in）；1.9.1 先做预挂起/线程集合校验/整段线程栈排除并临时默认关闭生成载荷混淆，1.9.2 重新默认开启，`tcp.json` 的 `lateral.builder.disable_sleep_mask=true` 可关闭；1.8.3 起生成载荷（含注入/克隆用的 `windows_shellcode`）内嵌完整的 `file_node` 插件/文件面路由与运行参数，嵌入配置下内部模式可达、反射实例 bof-pe 插件进程内回退，功能与常规二进制模板对齐；**1.9.0 起注入/克隆支持 Windows x86（386）目标**：`windows_shellcode` 按目标进程架构生成 amd64/386 载荷，配套后门逐进程上报 `x86`/`x64`（`proc_arch_v1`）并新增 PE32 反射加载，master 在 `host.inject`/`host.clone` 时按目标位宽自动选型（x64 主机覆盖 x64/x86，386 主机仅 x86；目标需在最近一次进程快照中）；**配套后门源码（`beacons/beacon-tcp/`）与线协议模块（`beacons/tcpproto/`）随实现目录收录并打进安装包**，第三方装完即可直接用节点生成载荷。安装包见 release [`listener_tcp`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_tcp) |
 | [`listener/webshell-listener/`](listener/webshell-listener/) | `webshell/v1`（WebShell：哥斯拉 / 冰蝎 / 玄同） | WebShell 监听器节点 **1.0.0**：把哥斯拉（14 加密器 × 4 语言）、冰蝎（php/jsp/jspx/aspx/ashx/asp）与玄同 xuantong_webshell（六种脚本，流量伪装成 LLM 流式对话，生成即随机混淆）接成标准监听器——主机台账、命令/进程/目录/文件任务、文件中继（0xA5/0xA6，字节不经 master）、Builder 生成 14+6+4 种载荷；**三个引擎的加密器与载荷模板随实现目录内嵌收录**，另含 `gzl` / `bh` / `xtcli` 引擎 CLI。安装包见 release [`listener_webshell`](https://github.com/pkcn445/xuantong_worker/releases/tag/listener_webshell) |
 
 ## 快速部署（以 tcp-listener 为例）
 
 ```bash
 # 1) 从 Releases 下载对应安装包并上传到目标 Linux 机（x86_64 + systemd + root）
-tar -xzf listener_tcp-v1.9.1-linux-amd64.tar.gz
+tar -xzf listener_tcp-v1.9.2-linux-amd64.tar.gz
 cd tcp-listener
 
 # 2) 一键安装（跨机部署时把 gRPC 监听改成 master 可达地址）
@@ -85,8 +85,8 @@ sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
 > （私有 TCP 行协议），可作为新节点实现的起点。
 
 > 需要给新监听器做免杀 / 反检测加固时，先读
-> [`docs/tcp-listener-evasion-guide.md`](docs/tcp-listener-evasion-guide.md)：以 tcp-listener 1.9.1
-> 为基线（正文主体为 1.8.3 加固，§0.2 为 1.9.0 x86/自动选型增量，§0.3 为 1.9.1 睡眠混淆竞态加固与生成载荷默认关闭），总结了生成/宿主/网络三层的做法与边界、验证方法，以及其他监听器的复用清单和验收检查单。
+> [`docs/tcp-listener-evasion-guide.md`](docs/tcp-listener-evasion-guide.md)：以 tcp-listener 1.9.2
+> 为基线（正文主体为 1.8.3 加固，§0.2 为 1.9.0 x86/自动选型增量，§0.3/§0.4 为 1.9.1→1.9.2 Sleep Mask 修复与 Cobalt Strike 对照），总结了生成/宿主/网络三层的做法与边界、验证方法，以及其他监听器的复用清单和验收检查单。
 > x86 注入/反射加载与 360 回归实测见本地报告 `docs/win10_360_x86_injection_20261215.md`（按仓库约定不入库；关键结论已并入上述指南与 CHANGELOG）。
 
 ## 代码提交标准

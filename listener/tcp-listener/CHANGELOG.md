@@ -3,6 +3,48 @@
 本文件记录本节点对外版本的变化。RPC 契约版本见 SDK 的 `xt-worker-contract/v1`
 （未变）；本节点自声明的协议标识是 `tcp/v1`，线协议版本见 `tcpproto`。
 
+## [1.9.2]
+
+### Changed
+
+- **Sleep Mask 改为 Cobalt Strike 风格的 in-thread 模型**（参考 CS 4.x
+  `sleep_mask` / Sleepmask-VS：由 Beacon 线程自己执行 mask → sleep → unmask，
+  不创建独立掩码线程，且只处理显式给出的映像节/堆记录，而不是整块私有内存）：
+  - 新增 `maskcall_windows_amd64.s`（`callMaskStub`）：调用方 Go 线程在预挂起
+    其它线程、静置 50ms 并校验线程集合后，直接 `CALL` 进入机器码；机器码在
+    同一线程上执行 **加密 → NtDelayExecution → 解密 → 返回**。不再创建掩码
+    线程、不再用 `WaitForSingleObject` 等待、不再需要挂起/恢复调用方。
+  - Go 侧仍保留调用方预挂起其它 Go 线程（Go runtime 是多线程的，与 CS 单线程
+    Beacon 不同）、挂起前后线程集合校验、整段线程栈保留区/TEB 排除；进入机器码
+    前不做 Go 阻塞系统调用封装，避免 Go runtime 误判 M 阻塞而新起线程，也消除
+    了掩码线程 TEB/栈与等待竞态。
+  - **默认堆模式 `auto` 改为 `needles`**：只加密敏感字符串（PSK/C2/主机名等）
+    所在页 + 映像节。1.9.2 实测 `full` 仍会在约 30s 左右偶发 `0xC0000005`
+    （全私有堆加密会把新出现 OS 线程的栈/系统私有页一并加密），与 CS 只加密
+    显式内存记录的设计不同；`full` 保留为显式 opt-in 并标注风险。
+- **生成载荷恢复默认开启 Sleep Mask**（1.9.1 曾因上述竞态默认关闭）：
+  - `lateral.builder` 配置由 `enable_sleep_mask` 改为 `disable_sleep_mask`
+    （缺省 false = 开启；设为 true 可关闭生成载荷的睡眠混淆）。手工
+    `beacon.json` 仍由自身的 `disable_sleep_mask`/`sleep_mask_heap` 控制。
+  - `tcp.example.json` 同步改为 `"disable_sleep_mask": false`。
+
+### 校验
+
+- 独立开发机（Win11 26200，Defender RTP 关闭）：1.9.2 默认生成载荷
+  （in-thread + auto→needles）默认文件名连续多轮 100s 通过；显式
+  `XT_SLEEP_MASK_HEAP=off` 100s 通过；显式 `full` 仍复现约 30s 崩溃，故不作为
+  缺省。
+- Win10 19045 + 360 14.0.1.1530（`360Tray`/`ZhuDongFangYu`/`safesvr` 运行中）：
+  1.9.2 默认生成载荷、默认文件名 `xt-beacon-windows-amd64.exe` 直接 WMI 启动，
+  持续在线 >10min（含监听器升级重启后自动重连）并完成 `whoami`（0xA1）与
+  进程列表（0xA2）；详见
+  `beacons/beacon-tcp/HARDENING.md` §2.2 与 `docs/tcp-listener-evasion-guide.md`
+  §0.4/§3.7。
+- 仍需保留的边界：线程集合校验之后新出现的 OS 线程若执行到加密映像仍可能异常
+  （in-thread + needles 已把该窗口显著缩小）；`full` 显式开启时风险更高；
+  等待/解密完成标志仍未加入。需要绝对稳定时可在 `tcp.json` 设置
+  `"disable_sleep_mask": true` 回退 1.9.1 的默认关闭行为。
+
 ## [1.9.1]
 
 ### Fixed

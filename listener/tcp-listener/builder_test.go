@@ -341,13 +341,13 @@ func TestBuildLeafConfig(t *testing.T) {
 	}
 }
 
-// 1.9.1 起生成载荷默认关闭睡眠混淆，可用 lateral.builder.enable_sleep_mask 显式开启。
+// 1.9.2 起生成载荷默认开启睡眠混淆，可用 lateral.builder.disable_sleep_mask 显式关闭。
 func TestPayloadBuilderSleepMaskDefault(t *testing.T) {
-	if !newPayloadBuilder(builderConfig{}, "00", "127.0.0.1:1").disableSleepMask() {
-		t.Fatal("默认应关闭生成载荷的睡眠混淆")
+	if newPayloadBuilder(builderConfig{}, "00", "127.0.0.1:1").disableSleepMask() {
+		t.Fatal("默认应开启生成载荷的睡眠混淆")
 	}
-	if newPayloadBuilder(builderConfig{EnableSleepMask: true}, "00", "127.0.0.1:1").disableSleepMask() {
-		t.Fatal("enable_sleep_mask=true 时应允许生成载荷开启睡眠混淆")
+	if !newPayloadBuilder(builderConfig{DisableSleepMask: true}, "00", "127.0.0.1:1").disableSleepMask() {
+		t.Fatal("disable_sleep_mask=true 时应关闭生成载荷的睡眠混淆")
 	}
 }
 

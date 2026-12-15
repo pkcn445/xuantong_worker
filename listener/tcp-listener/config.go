@@ -118,14 +118,13 @@ type builderConfig struct {
 	// TargetGoBin 是目标平台专用的工具链（如 Windows 7 只能用 go 1.20）。
 	// 缺省与 GoBin 相同。
 	TargetGoBin string `json:"target_go_bin,omitempty"`
-	// EnableSleepMask 允许生成载荷默认开启睡眠混淆。
+	// DisableSleepMask 关闭生成载荷的睡眠混淆。
 	//
-	// 缺省 false：1.9.1 起生成载荷默认关闭 Windows x64 睡眠混淆
-	// （内嵌配置写入 disable_sleep_mask=true）。睡眠混淆多线程挂起仍存在
-	// 小概率竞态（新线程在挂起检查后出现），关闭后生成载荷的空闲/重连路径
-	// 不再进入该逻辑。确有需要时在 tcp.json 的 lateral.builder 下设置
-	// "enable_sleep_mask": true；手工 beacon.json 不受此开关影响。
-	EnableSleepMask bool `json:"enable_sleep_mask,omitempty"`
+	// 缺省 false：1.9.2 起生成载荷默认开启 Windows x64 睡眠混淆（in-thread
+	// 掩码 + 默认 needles 堆模式）。如需排障/兼容旧行为，可在 tcp.json 的
+	// lateral.builder 下设置 "disable_sleep_mask": true；手工 beacon.json
+	// 仍由自身的 disable_sleep_mask 控制，不受此开关影响。
+	DisableSleepMask bool `json:"disable_sleep_mask,omitempty"`
 }
 
 // MaxConcurrent 返回并发会话上限（<=0 时用内置缺省值）。

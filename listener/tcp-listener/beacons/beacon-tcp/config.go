@@ -41,8 +41,8 @@ type config struct {
 	// SleepMaskHeap 是睡眠混淆的堆加密模式（Windows x64）：
 	//
 	//	auto（缺省）/ full / needles / off；也可用环境变量 XT_SLEEP_MASK_HEAP 覆盖。
-	//   - auto：私有内存总量 ≤64MB 时全堆加密，否则只加密敏感字符串所在页；
-	//   - full：强制全私有堆加密（独立 exe / 注入进程）；
+	//   - auto（1.9.2 起）：采用 needles（只加密敏感字符串所在页，安全优先）；
+	//   - full：强制全私有堆加密（显式 opt-in；可能把新起线程栈一并加密）；
 	//   - needles：只加密敏感字符串（PSK/C2 地址/主机名等）所在页；
 	//   - off：只加密映像节（第一轮行为）。
 	SleepMaskHeap string `json:"sleep_mask_heap,omitempty"`

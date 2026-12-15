@@ -93,11 +93,11 @@ func newPayloadBuilder(cfg builderConfig, psk, listenerAddr string) *payloadBuil
 
 // disableSleepMask 报告生成载荷是否应写入 disable_sleep_mask=true。
 //
-// 1.9.1 起默认关闭（builderConfig.EnableSleepMask=false）：睡眠混淆的线程
-// 挂起竞态尚未完全消除，生成载荷优先保证在线稳定性；需要时在 tcp.json 的
-// lateral.builder 中显式设置 enable_sleep_mask=true 重新开启。
+// 1.9.2 起默认开启（builderConfig.DisableSleepMask=false）：采用 in-thread
+// 睡眠掩码 + 默认 needles 堆范围，兼顾隐蔽与在线稳定；需要排障/兼容时可在
+// tcp.json 的 lateral.builder 中显式设置 disable_sleep_mask=true 关闭。
 func (b *payloadBuilder) disableSleepMask() bool {
-	return !b.cfg.EnableSleepMask
+	return b.cfg.DisableSleepMask
 }
 
 // available 判断编译能力是否齐备（工具链 + 源码树）。

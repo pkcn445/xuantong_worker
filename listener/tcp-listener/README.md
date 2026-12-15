@@ -8,8 +8,25 @@
 master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901（XTLP/1，AES-256-GCM）──▶ 后门
 ```
 
-- 当前版本：**1.9.1**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
+- 当前版本：**1.9.2**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
 - 安装包：`xt-package/1` 标准包，发布在 [`listener_tcp` release](https://github.com/pkcn445/xuantong_worker/releases)；安装说明见 [`packaging/README-package.md`](packaging/README-package.md)
+
+### 1.9.2 变更摘要
+
+- **Sleep Mask 改为 Cobalt Strike 风格的 in-thread 模型**：参考 CS `sleep_mask`
+  （Beacon 线程自己执行 mask → sleep → unmask；不创建独立掩码线程；只处理显式
+  映像节/堆记录，而非整个私有内存），新增 `maskcall_windows_amd64.s`，在调用方
+  Go 线程上直接进入机器码完成加密/休眠/解密；Go 侧只负责预挂起其它线程、静置
+  与线程集合校验。消除了掩码线程 TEB/栈、等待竞态和 Go runtime 在阻塞系统调用
+  期间新起 M 线程的问题。
+- **默认堆模式 `auto` 改为 `needles`**：只加密敏感字符串页 + 映像节；`full`
+  显式 opt-in（全私有堆加密仍可能把新 OS 线程栈/系统私有页一并加密，实测约
+  30s 偶发崩溃）。生成载荷恢复默认开启 Sleep Mask；`tcp.json` 的
+  `lateral.builder.disable_sleep_mask=true` 可关闭。
+- 验证：Win11 本地 in-thread + needles 多轮 100s 通过；Win10 19045 + 360
+  （360Tray/ZhuDongFangYu/safesvr 运行中）默认生成载荷、默认文件名直接 WMI
+  启动 >10min（含监听器升级重启重连）并完成 `whoami`/A2；详见 [`CHANGELOG.md`](CHANGELOG.md) 与
+  [`beacons/beacon-tcp/HARDENING.md`](beacons/beacon-tcp/HARDENING.md) §2.2。
 
 ### 1.9.1 变更摘要
 
@@ -161,11 +178,11 @@ cd ../tcpproto && go test ./...
 cd listener/tcp-listener
 bash packaging/package.sh
 # 产物：
-#   dist/listener_tcp-v1.9.1-linux-amd64.tar.gz
+#   dist/listener_tcp-v1.9.2-linux-amd64.tar.gz
 #   dist/SHA256SUMS.txt
 
 # 目标机上：
-tar -xzf listener_tcp-v1.9.1-linux-amd64.tar.gz
+tar -xzf listener_tcp-v1.9.2-linux-amd64.tar.gz
 cd tcp-listener
 sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
 
@@ -586,6 +603,9 @@ sh packaging/install.sh --render-only /tmp/tcp-render
   以规避偶发静默退出/掉线（`0xC0000005`/`0xC0000096`/`0xC000001D`/
   `0xC0000409`）；可在 `tcp.json` 的 `lateral.builder.enable_sleep_mask=true`
   显式开启；Win10+360 默认生成载荷、默认文件名直接 WMI 启动 90s 且 A1/A2 正常；
+- 1.9.2：参考 Cobalt Strike 改为 in-thread Sleep Mask（`callMaskStub` 在调用方
+  线程直接加密/休眠/解密，不创建掩码线程）；默认堆模式 `auto` 改为 `needles`；
+  生成载荷恢复默认开启睡眠混淆，`lateral.builder.disable_sleep_mask=true` 可关闭；
 - 本仓库收录时配套改动（不改变节点对外版本）：SDK 不再随仓库提交、打包/安装脚本
  按 `xt-package/1` 重写、载荷编译的相对路径问题修复、编译集成用例支持 `XT_BEACON_SRC`。
 

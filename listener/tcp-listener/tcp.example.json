@@ -13,7 +13,7 @@
       "beacon_src": "/opt/xuantong/tcp-listener/beacons/beacon-tcp",
       "work_dir": "/opt/xuantong/tcp-listener/build",
       "target_go_bin": "/opt/xuantong/tcp-listener/tools/go1.20/bin/go",
-      "enable_sleep_mask": false
+      "disable_sleep_mask": false
     }
   }
 }
