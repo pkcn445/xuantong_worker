@@ -91,6 +91,15 @@ func newPayloadBuilder(cfg builderConfig, psk, listenerAddr string) *payloadBuil
 	return &payloadBuilder{cfg: cfg, psk: psk, listenerAddr: listenerAddr}
 }
 
+// disableSleepMask 报告生成载荷是否应写入 disable_sleep_mask=true。
+//
+// 1.9.1 起默认关闭（builderConfig.EnableSleepMask=false）：睡眠混淆的线程
+// 挂起竞态尚未完全消除，生成载荷优先保证在线稳定性；需要时在 tcp.json 的
+// lateral.builder 中显式设置 enable_sleep_mask=true 重新开启。
+func (b *payloadBuilder) disableSleepMask() bool {
+	return !b.cfg.EnableSleepMask
+}
+
 // available 判断编译能力是否齐备（工具链 + 源码树）。
 func (b *payloadBuilder) available() (bool, string) {
 	if strings.TrimSpace(b.cfg.BeaconSrc) == "" {
@@ -124,8 +133,9 @@ func (b *payloadBuilder) buildStagerPayload(ctx context.Context) (*stagedPayload
 		compileOptions = append(compileOptions, compileWin7)
 	}
 	leaf, err := buildLeafConfig(leafConfig{
-		PSK:          b.psk,
-		ListenerAddr: b.listenerAddr,
+		PSK:              b.psk,
+		ListenerAddr:     b.listenerAddr,
+		DisableSleepMask: b.disableSleepMask(),
 	}, "", false)
 	if err != nil {
 		return nil, err
@@ -383,8 +393,9 @@ func (s *service) GeneratePayload(ctx context.Context, req *pb.GeneratePayloadRe
 	// 路由，缺了它们生成物虽然能上线，但插件/文件功能全部不可用；缺路由时
 	// 直接拒绝，避免再产出“功能残缺”的载荷。
 	leaf, err := buildLeafConfig(leafConfig{
-		PSK:          s.builder.psk,
-		ListenerAddr: s.builder.listenerAddr,
+		PSK:              s.builder.psk,
+		ListenerAddr:     s.builder.listenerAddr,
+		DisableSleepMask: s.builder.disableSleepMask(),
 	}, req.GetFileMetaJson(), true)
 	if err != nil {
 		rsp.Message = err.Error()
@@ -453,9 +464,10 @@ func (s *service) generateWindowsShellcode(ctx context.Context, req *pb.Generate
 		return rsp, nil
 	}
 	leaf, err := buildLeafConfig(leafConfig{
-		PSK:          s.builder.psk,
-		ListenerAddr: s.builder.listenerAddr,
-		BeaconID:     beaconID,
+		PSK:              s.builder.psk,
+		ListenerAddr:     s.builder.listenerAddr,
+		BeaconID:         beaconID,
+		DisableSleepMask: s.builder.disableSleepMask(),
 	}, req.GetFileMetaJson(), true)
 	if err != nil {
 		rsp.Message = err.Error()
@@ -700,7 +712,8 @@ func (b *payloadBuilder) buildLeaf(ctx context.Context, req *pb.CreateLateralLin
 		targetArch = "amd64"
 	}
 	leaf, err := buildLeafConfig(leafConfig{
-		PSK: b.psk,
+		PSK:              b.psk,
+		DisableSleepMask: b.disableSleepMask(),
 		Lateral: leafLateralConfig{
 			Role:      "leaf",
 			LinkID:    linkID,

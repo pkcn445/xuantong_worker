@@ -17,7 +17,7 @@
 | 文件 | 改动 |
 |---|---|
 | `ntdll_windows_amd64.go`（新增） | 从磁盘干净副本恢复 ntdll（unhook）；解析导出表取 SSN；生成「间接系统调用」跳板（mov r10,rcx / mov eax,SSN / jmp ntdll 的 syscall;ret）；提供 NtOpenProcess/NtOpenThread/NtAllocateVirtualMemory/NtProtectVirtualMemory/NtWrite·ReadVirtualMemory/NtFreeVirtualMemory/NtCreateThreadEx/NtSuspend·ResumeThread/NtDelayExecution/NtQuerySystemInformation/NtQueryInformationProcess/NtSetInformationThread 封装；防调试（ThreadHideFromDebugger / QueryInformationProcess 检测，仅记录） |
-| `sleepmask_windows_amd64.go`（新增） | 睡眠混淆：自定位映像（VirtualQuery 锚点，兼容反射加载）→ 解析节表 → 打开同进程其它线程句柄 → 原生线程执行机器码：**挂起其它线程 → 加密各节 → NtDelayExecution → 解密 → 恢复线程**；**堆加密**：独立 exe/注入进程加密全部私有堆，宿主进程（如 powershell，私有内存 >64MB）只加密敏感字符串（PSK/C2 地址/主机名等）所在页；`sleepContext` 在空闲时启用混淆、任务执行期间自动降级；启动随机延迟；控制台 Ctrl+C 忽略 |
+| `sleepmask_windows_amd64.go`（新增） | 睡眠混淆：自定位映像（VirtualQuery 锚点，兼容反射加载）→ 解析节表 → 打开同进程其它线程句柄 → **调用方预挂起其它线程 + 校验 + 掩码线程挂起调用方 → 加密各节/堆 → NtDelayExecution → 解密 → 恢复线程**；**堆加密**：独立 exe/注入进程加密全部私有堆，宿主进程（如 powershell，私有内存 >64MB）只加密敏感字符串（PSK/C2 地址/主机名等）所在页；`sleepContext` 在空闲时启用混淆、任务执行期间自动降级；启动随机延迟；控制台 Ctrl+C 忽略；**1.9.1 起生成载荷默认关闭（`lateral.builder.enable_sleep_mask` 可显式开启）** |
 | `proc_windows.go`（新增） | 进程快照公共实现：**NtQuerySystemInformation 优先**、Toolhelp32 兜底；进程路径/账户/会话读取；模板进程定位；隐藏窗口建进程 |
 | `proc_nt_windows_amd64.go`（新增） | `collectProcessesNt`：直接系统调用取 SYSTEM_PROCESS_INFORMATION 链表（PID/PPID/映像名/会话），无子进程、无 Toolhelp 快照句柄 |
 | `inject_windows_amd64.go`（新增） | 注入原语：OpenProcess/远程分配/写/改保护/远程线程全部走 Nt 直接调用；远程内存先 RW 写入再按节改 RX，不再申请 RWX |
@@ -56,18 +56,33 @@
 
 ### 2.2 睡眠混淆（Sleep Mask）
 
-- **执行模型**：Go 侧准备上下文/句柄/页保护 → `CreateThread(机器码)` →
-  阻塞在 `WaitForSingleObject`；机器码挂起其余线程、加密自身映像与堆、NtDelayExecution、
-  解密、恢复线程后退出。
-  挂起/加密/解密都在裸 Windows 线程里做，加密窗口内不执行任何 Go 代码，
-  避免 Go 堆锁 / GC / 异步抢占在「线程被挂起 + 内存被加密」时死锁或崩溃。
-  `CreateThread` 之后到 `WaitForSingleObject` 之间**不能**有任何 Go 代码动作
-  （日志/文件 I/O/fmt 都会执行 `.text`，会踩进加密窗口——实测会崩）。
+- **执行模型（1.9.1 起）**：Go 侧准备排除范围/上下文/句柄/页保护 → 调用方
+  **预挂起除自身与掩码线程外的全部线程**并静置 50ms → 校验线程集合 →
+  `NtResumeThread(掩码线程)` → 调用方进入 `WaitForSingleObject`。掩码线程把
+  已挂起线程再次计数、并挂起调用方 → 静置 50ms → 加密自身映像与堆 →
+  NtDelayExecution → 解密 → 恢复全部句柄一次后退出；调用方醒来后恢复被预挂起
+  的线程。挂起/加密/解密仍在裸 Windows 线程里做；调用方被掩码线程挂起，加密
+  窗口内没有 Go 代码运行，避免 Go 堆锁 / GC / 异步抢占死锁或崩溃。
+  `CreateThread` 之后到 `WaitForSingleObject` 之间不允许任何 Go 代码动作
+  （日志/文件 I/O/fmt 都会执行 `.text`，会踩进加密窗口）。
 - **掩码线程先挂起创建、再规划加密范围**：Win7 上线程创建可能复用既有已提交
-  内存（TEB/线程栈落在既有私有区域里）。旧实现先规划后创建，掩码线程自己的
-  栈/TEB 会被加进加密列表，机器码一执行就 0xC0000005 或整进程冻结（实测常见于
-  掉线重连后的第一次混淆）。现在 `CREATE_SUSPENDED` 创建 → 排除其 TEB/栈 →
-  规划/加密 → `NtResumeThread` → 立即等待。
+  内存（TEB/线程栈落在既有私有区域里）。`CREATE_SUSPENDED` 创建 → 排除其
+  TEB/栈 → 规划/加密 → `NtResumeThread` → 立即等待；其 TEB/栈还会在挂起前
+  显式追加一次排除，防止快照竞态漏掉。
+- **1.9.1 竞态加固与残余风险**：仅由掩码线程逐个 `NtSuspendThread` 时，
+  个别线程尚未停稳或 Go runtime/系统新起 OS 线程不在句柄/排除列表中，会在
+  密文页上取指，实测表现为 `0xC0000005` / `0xC0000096` / `0xC000001D` /
+  `0xC0000409` 静默退出（约 20–30s 或执行一条指令后掉线）。加固：调用方
+  预挂起 + 静置；挂起前/后各做一次线程集合校验（出现新线程则跳过本轮，回退
+  普通睡眠）；调用方本身也纳入挂起列表；线程栈按 TEB `DeallocationStack`
+  排除**整段保留区**。
+  **残余竞态**：加固后仍观察到在检查之后出现新的 OS 线程（例如 `Wait/LpcReply`
+  状态的新线程，可能来自 Go runtime 进行中的 `CreateThread` 或系统/安全软件），
+  它不在排除列表里；同一构建有时稳定 >90s 并跨监听器重启重连，有时约 30s
+  复现 `0xC0000005`。因此 **1.9.1 起生成载荷默认关闭睡眠混淆**（编译期配置
+  `disable_sleep_mask=true`）；需要时在 `tcp.json` 的 `lateral.builder` 中设置
+  `"enable_sleep_mask": true` 显式开启（风险自担）。手工 `beacon.json` 仍默认
+  开启，可用 `disable_sleep_mask=true` 或 `XT_NO_SLEEP_MASK=1` 关闭。
 - **映像节范围**：有文件内容的部分（`min(VirtualSize, SizeOfRawData)`）；纯 bss/
   未初始化零尾跳过。PE 头页单独加密（不能与 `.text` 合并成一段：`VirtualProtect`
   的“旧保护”取的是整段第一页属性，合并后恢复会把 `.text` 变成不可执行）。
@@ -78,10 +93,10 @@
   - 私有内存 >64MB（powershell 等宿主进程）→ **needles**：扫描私有内存中
     PSK、C2 地址、主机名、用户名等敏感字符串，加密命中及相邻页（每轮重扫，
     覆盖新产生的日志/格式化副本）；
-  - 必须排除：自身映像分配、上下文 arena、机器码页、PEB、各线程 TEB 与线程栈、
+  - 必须排除：自身映像分配、上下文 arena、机器码页、PEB、各线程 TEB 与线程栈
+    （含 DeallocationStack 起的整段栈保留区）、掩码线程自身的 TEB/栈、
     `KUSER_SHARED_DATA`（0x7FFE0000，内核共享只读页——实测加密它会让掩码线程
     立刻异常退出）；
-  - 掩码线程在堆范围规划**之后**才创建：它的线程栈是新分配内存，天然不在加密列表里。
   - 上下文/句柄/范围数组放在独立的 `VirtualAlloc` arena（0x8000），不能放 Go 堆
     （全堆加密会把它自己加密）。
 - **页保护**用 `PAGE_EXECUTE_READWRITE`（加密期间 `.text` 必须保持可执行），
@@ -90,7 +105,8 @@
 - **可定位反射加载载荷**：`GetModuleHandle(NULL)` 对反射加载的 PE 不适用，
   用 `VirtualQuery(自身全局变量地址)` 取分配基址再校验 MZ/PE 头。
 - **风险控制**：任务执行期间（`taskBusy>0`）自动退化为普通 NtDelayExecution；
-  任何一步失败回退普通睡眠；可用配置/环境变量关闭（`XT_NO_SLEEP_MASK=1`）。
+  任何一步失败回退普通睡眠；生成载荷默认关闭（`lateral.builder.enable_sleep_mask`
+  控制），手工配置可用 `disable_sleep_mask`/`XT_NO_SLEEP_MASK=1` 关闭。
 - **自检**：`beacon-tcp -mask-test` 会反复「打印标记 → 混淆睡眠」，配合外部
   `maskscan` 工具可验证睡眠期间映像内读不到标记（见 `tools/maskscan/` 说明与
   `docs/winapi-sleepmask-hardening-20261214.md`）。
@@ -213,6 +229,9 @@ GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o b
 | Win7 RTM / Win10+360 | v1.8.2 生成的无窗口 trojan | 启动无黑窗、无 conhost 子进程；上线、`host.cmd` 正常（`NO-WINDOW-GUI-OK`） |
 | Win7 RTM | `kick` 掉线重连 + 睡眠混淆 | 修复前：重连后 `0xC0000005`/冻结；修复后：自动重连，连续多轮混淆正常 |
 | Win10+360 | v1.8.2 无窗口 trojan `kick` 重连 | 掉线后自动重连，命令通道正常；进程 `MainWindowHandle=0`、无子进程窗口 |
+| Win10 19045 + 360 14.0.1.1530 | 1.9.1 默认生成 trojan（Sleep Mask 关闭），默认文件名直接 WMI 启动（父进程 `WmiPrvSE`；360Tray/ZhuDongFangYu 运行中） | 修复前约 24–30s 退出或执行一条指令后掉线；默认关闭后 90s 在线，`whoami` 与 A2 成功 |
+| Win11 26200（Defender RTP 关闭） | 1.9.1 默认生成 trojan（Sleep Mask 关闭），默认文件名 80s | 修复前默认名多次约 30–36s 退出；关闭睡眠混淆后通过 |
+| Win11 26200 | 1.9.1 睡眠混淆预挂起加固构建（opt-in） | 多轮 80–90s 通过；新构建仍约 30s 复现 `0xC0000005`，残余竞态未消除 |
 
 详细时间线、任务 ID、审批记录见 `docs/winapi-sleepmask-hardening-20261214.md`。
 
@@ -225,8 +244,10 @@ GOOS=linux   GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o b
   把内核写入的内容一起 XOR 掉。正常空闲心跳期间没有未完成 I/O，任务执行期间
   混淆已禁用，因此实际风险很低；但长期运行建议关注。
 - 混淆窗口内 `.text` 为 RWX：内容已加密，但「RWX 页」本身可能被高级 EDR 标记。
-- 挂起线程依赖「Go 侧先枚举句柄、机器码再挂起」：若在枚举与挂起之间恰好有新
-  Go 线程被创建，它可能在加密窗口执行代码（概率很低；任务执行期间已禁用混淆）。
+- 挂起线程已改为「调用方预挂起 + 静置 + 挂起前后线程集合校验」；但观测到检查之后仍
+  可能出现新 OS 线程（Go runtime 进行中的创建或系统/安全软件），因此生成载荷默认
+  关闭睡眠混淆（`enable_sleep_mask` 可显式开启）；未来若重新默认开启，需先解决
+  “挂起后新线程”问题。
 - 直接系统调用只绕**用户态** hook；360/EDR 的内核回调（PsSetCreateThreadNotify、
   内存操作审计等）仍能看到跨进程注入。360 环境下注入成功不代表所有 EDR 都能过。
 - 无窗口是**编译期 PE 子系统**行为，不是运行期隐身：进程、命令行、网络连接仍

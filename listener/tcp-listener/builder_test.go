@@ -341,6 +341,16 @@ func TestBuildLeafConfig(t *testing.T) {
 	}
 }
 
+// 1.9.1 起生成载荷默认关闭睡眠混淆，可用 lateral.builder.enable_sleep_mask 显式开启。
+func TestPayloadBuilderSleepMaskDefault(t *testing.T) {
+	if !newPayloadBuilder(builderConfig{}, "00", "127.0.0.1:1").disableSleepMask() {
+		t.Fatal("默认应关闭生成载荷的睡眠混淆")
+	}
+	if newPayloadBuilder(builderConfig{EnableSleepMask: true}, "00", "127.0.0.1:1").disableSleepMask() {
+		t.Fatal("enable_sleep_mask=true 时应允许生成载荷开启睡眠混淆")
+	}
+}
+
 // TestGorootOfResolvesSymlink 守护 GOROOT 推导：工具链常被装成
 // <root>/bin/go 的软链（/usr/local/bin/go → /usr/local/go/bin/go），
 // 不解析软链会把 GOROOT 算错，编译时所有标准库都报 "not in GOROOT"。

@@ -1,13 +1,13 @@
 # TCP 监听器免杀技术开发指南
 
-> 基线：`tcp-listener` **1.9.0**（`spec=tcp/v1`，配套 `beacons/beacon-tcp`、`beacons/tcpproto`），2026-12-15；1.8.3 加固内容仍是本文主体，1.9.0 增量见 §0.2。
+> 基线：`tcp-listener` **1.9.1**（`spec=tcp/v1`，配套 `beacons/beacon-tcp`、`beacons/tcpproto`），2026-12-15；1.8.3 加固内容仍是本文主体，1.9.0 增量见 §0.2，1.9.1 睡眠混淆竞态修复见 §0.3。
 > 读者：准备新增 listener 节点、为其编写载荷生成器 / 配套后门，或要把 Windows 载荷加固迁移到新协议的开发者。
 > 适用范围：`listener/tcp-listener` 已验证的 **Windows x64 / x86（WOW64）** 路线（Win7 RTM、Win10 19045 + 360 主动防御）；Windows 386 已具备 C2 基础功能与 x86 注入/克隆（2026-12-15 实测），但无 Sleep Mask / x64 Nt 层，Win7 32 位未实机验证；Linux 与 Windows arm64 仍只保证基础功能，不在本文加固范围内。
 > 合规边界：本文的“免杀”指在**取得明确书面授权的资产与隔离实验环境**中，降低静态文件、进程行为、内存扫描和网络流量等检测面的工程手段。它不承诺对任何 AV/EDR/沙箱不可检出，也不构成对未授权使用的授权。仓库与平台既有免责声明同样适用。
 
 本文是**开发指导**，不是新版测试报告。它回答三个问题：
 
-1. TCP 监听器 1.9.0 已经做了哪些反检测设计，分别解决什么检测面、代价和边界是什么；
+1. TCP 监听器 1.9.1 已经做了哪些反检测设计，分别解决什么检测面、代价和边界是什么；
 2. 哪些实现可以直接复用到其他 listener，哪些与 XTLP/TCP 强耦合，哪些只是运营建议；
 3. 如何在自己的监听器上验证，避免把“某个 AV 某次没报”当成加固成功。
 
@@ -20,7 +20,7 @@
 - **要马上开新监听器**：先看 §6.2 复用矩阵和 §6.5 检查单，再按 §6.4 的顺序接入；原理按需回查 §2–§4。
 - **只想了解 TCP 现有能力**：读 §1 的分层表，然后跳到 §7.1 的“常见说法 vs 准确说法”。
 - **准备做测试**：重点读 §5；不要漏掉“maskscan 是自研验证工具、不是 360 扫描器”这一限制。
-- **准备改生成器**：先读 §0.1（1.8.3 更新）、§0.2（1.9.0 x86/自动选型更新）、§2.1 的“编译契约”和 §2.3 的“当前缺口”，尤其是配置注入、反射实例行为与静态构建元数据这几项。
+- **准备改生成器**：先读 §0.1（1.8.3 更新）、§0.2（1.9.0 x86/自动选型更新）、§0.3（1.9.1 睡眠混淆竞态修复）、§2.1 的“编译契约”和 §2.3 的“当前缺口”，尤其是配置注入、反射实例行为与静态构建元数据这几项。
 
 **先记住五条结论：**
 
@@ -73,6 +73,27 @@
   - 0xB4（x64 目标）：x64 后门按 amd64 载荷注入 notepad64（PID 11964）成功，新主机 `cpu=amd64`；
   - 收尾：测试主机进程退出，360leakfixer 由 360 自动重启（PID 6656），360 进程恢复 5/5；无新增 Defender 1116/1117；360 规则未变。
 - **边界**：本次未在 Win7 32 位实机验证；386 后门无 Sleep Mask；运行中 360 注入仅对 `360leakfixer` 在“360 镜像克隆调用方 + 全链路 Nt”条件下验证，未对 360Safe/360Tray/safesvr/ZhuDongFangYu 复测；也未隔离“镜像身份”与“Nt 直调”各自贡献。
+
+### 0.3 1.9.1 更新摘要（2026-12-15，睡眠混淆竞态加固与生成载荷默认关闭）
+
+**问题**：1.9.0 生成的后门在多轮空闲/重连睡眠混淆后偶发静默退出（`0xC0000005` / `0xC0000096` / `0xC000001D` / `0xC0000409`），用户侧表现为“上线后执行一条指令或约 20–30 秒掉线”，本地开发机与 Win10 + 360 目标均可复现；关闭杀软界面不改变结果。1.9.0 的 0xA1/A2 功能逻辑本身正常（修复前/后均有任务成功），问题在 Sleep Mask 线程挂起窗口。
+
+**根因**：仅由掩码线程逐个 `NtSuspendThread` 存在竞态。线程尚未全部停稳时，其它 Go 线程可能新起 OS 线程；新线程不在句柄列表与 TEB/栈排除范围内，随后会执行已加密的映像/堆。另有三处次要窗口：调用方从 `NtResumeThread` 返回到进入 `WaitForSingleObject` 之间仍执行 Go 代码；掩码线程自身 TEB/栈依赖线程快照，存在被漏排的可能；线程栈只排除了当前已提交页，规划之后栈增长新提交的页仍可能进入堆加密范围。
+
+**加固**（`sleepmask_windows_amd64.go`，供手工配置或显式开启使用）：
+
+- 调用方先对除自身与掩码线程外的全部线程做 `NtSuspendThread` 并静置 50ms，再恢复掩码线程；掩码线程只挂起调用方（其余线程做第二次挂起计数，随后平衡恢复）；掩码线程结束后调用方恢复预挂起线程。加密窗口内除掩码线程外没有可运行的用户线程。
+- 挂起前/后各校验一次线程集合；若出现新线程则跳过本轮混淆并回退普通睡眠，由下一轮重试。
+- 显式排除掩码线程自己的 TEB/栈；线程栈按 TEB `DeallocationStack` 排除整段保留区。
+- 调用方也被纳入掩码线程的挂起列表，关闭“恢复→进入等待”窗口；`NtSuspendThread` 后保留 50ms 静置。
+
+**残余竞态与默认策略**：加固后仍需面对“检查之后出现新 OS 线程”的窗口：在崩溃现场观测到 `Wait/LpcReply` 状态的新线程不在句柄/排除列表中，可能来自 Go runtime 进行中的 `CreateThread` 或系统/安全软件；同一构建有时稳定运行 >90s 并可跨监听器重启重连，有时约 30s 复现 `0xC0000005`。因此 **1.9.1 起所有生成载荷默认写入 `disable_sleep_mask=true`**（`builderConfig.EnableSleepMask=false`）：`trojan`、注入克隆 `windows_shellcode`、横向叶子与 stager 均不再进入睡眠混淆路径。需要时在 `tcp.json` 的 `lateral.builder` 下设置 `"enable_sleep_mask": true` 显式开启（残余崩溃风险自担）；手工 `beacon.json` 默认行为不变。
+
+**验证**：
+
+- Win10 19045 + 360 14.0.1.1530（`360Tray`/`ZhuDongFangYu` 运行中）：1.9.1 默认生成载荷（Sleep Mask 关闭）、默认文件名 `xt-beacon-windows-amd64.exe` 直接 WMI 启动（父进程 `WmiPrvSE`），稳定运行 90s，完成 `whoami`（A1）与进程列表（A2）；修复前同条件约 24–30s 退出，或执行 A1/A2 后约 1–16s 掉线。
+- 独立开发机（Win11 26200，Defender RTP 关闭）：默认生成载荷（Sleep Mask 关闭）、默认文件名 80s 通过；睡眠混淆预挂起构建多数轮次 80–90s 通过，但新构建仍可约 30s 复现崩溃，改名/增加额外内存映射等改变堆布局的操作有时能偶然规避，故“改文件名/关杀软”均不是可靠修复。
+- 仍保留的边界：`WaitForSingleObject` 不校验掩码线程完成标志，`threadInfo` 失败的线程仍静默跳过；后台长驻任务（0xB3/0xB5/0xB6/异步 BOF）仍不持有 `taskBusy`。这些留待后续版本，见 §3.7。
 
 ---
 
@@ -341,12 +362,12 @@
 **执行模型**（`sleepmask_windows_amd64.go`）：
 
 1. 用 `VirtualQuery` 锚点定位自身映像基址（支持反射加载），解析 PE 节表。
-2. **先以 `CREATE_SUSPENDED` 创建掩码线程**，再排除它的 TEB/线程栈，然后规划加密范围——这是 Win7 修复的关键。旧顺序“先规划后创建”在 Win7 上会把复用既有已提交内存的掩码线程栈/TEB 一起加密，导致 `0xC0000005` 或整进程冻结（掉线重连后的首次混淆最容易触发）。
-3. 枚举并打开除调用方线程与掩码线程外的所有线程句柄；把页保护改为 RWX（保留执行位）并记录旧值。
-4. 将上下文/句柄数组/范围数组放在独立 `VirtualAlloc` arena（0x8000），不能放 Go 堆（全堆加密会把自身加密）。
-5. 恢复掩码线程并立即 `WaitForSingleObject`；等待期间调用方线程在内核态，不执行 Go 代码。掩码线程在机器码里挂起其他线程、加密、`NtDelayExecution`、解密、恢复线程后退出。
-6. 恢复页保护、关闭句柄；等待超时（`d+30s`）时先恢复页保护再终止掩码线程；其他等待错误报错并恢复页保护（不校验密文）。
-7. 设计上要在 `ResumeThread` 前完成全部准备；Resume 后只保留进入等待的最小路径（当前代码仍有 `maskResumed = true` 与 `smWaitSingle.Call` 的 Go 调度开销，不能宣称字面“零 Go 指令”），禁止日志、文件 I/O、分配、`fmt` 等会长时间执行 `.text` 的动作；Go 的异步抢占/调度仍可能放大窗口，新模板可考虑把等待也放进机器码/专用线程。
+2. **先以 `CREATE_SUSPENDED` 创建掩码线程**，排除自身映像、上下文 arena、机器码页、PEB、`KUSER_SHARED_DATA`、所有线程 TEB 与**整段线程栈保留区**（TEB `DeallocationStack` 起），并显式追加掩码线程自己的 TEB/栈。旧顺序“先规划后创建”在 Win7 上会把复用既有已提交内存的掩码线程栈/TEB 一起加密，导致 `0xC0000005` 或整进程冻结。
+3. 枚举进程线程并为除掩码线程外的所有线程打开句柄（包含调用方）；规划堆范围、把页保护改为 RWX（保留执行位）并记录旧值；把上下文/句柄数组/范围数组放在独立 `VirtualAlloc` arena（0x8000），不能放 Go 堆。
+4. 挂起前做一次线程集合校验；调用方预挂起除自身与掩码线程外的全部线程并静置 50ms；再做一次线程集合校验，出现新线程就跳过本轮。这样加密开始前除调用方外没有可运行的 Go 线程。
+5. 恢复掩码线程并立即 `WaitForSingleObject`。掩码线程对已挂起线程二次计数并挂起调用方 → 静置 50ms → 加密自身映像与堆 → `NtDelayExecution` → 解密 → 对全部句柄各恢复一次后退出。调用方醒来后恢复被预挂起的线程，再恢复页保护、关闭句柄。
+6. 等待超时（`d+30s`）时先恢复页保护并尽力恢复线程，再终止掩码线程；其他等待错误报错并恢复页保护（不校验密文）。
+7. `ResumeThread` 之后调用方只走进入等待的最小路径（当前代码仍有 `maskResumed = true` 与 `smWaitSingle.Call` 的 Go 调度开销，不能宣称字面“零 Go 指令”），禁止日志、文件 I/O、分配、`fmt` 等会长时间执行 `.text` 的动作。1.9.1 虽已预挂起/校验/静置，但仍观测到检查之后出现新 OS 线程（见 §0.3），故生成载荷默认关闭混淆；`WaitForSingleObject` 仍不检查掩码线程的完成标志/退出码。
 
 **加密范围**：
 
@@ -356,17 +377,17 @@
   - `full`：加密全部可枚举私有堆，但单区 >32MB 跳过、总量封顶 64MB（不是“绝对全堆”）；失败可退回 `needles`；
   - `needles`：扫描私有内存中的敏感字符串（PSK、listener 地址、主机名、用户名、local IP、横向 link_key 中长度 ≥8 的项），加密命中页及前后各一页；每轮重扫（`cacheTTL=0`），扫描用 `NtReadVirtualMemory` 分块读取，1MB 块 + 重叠；上限 256MB / 1024 页。`beacon_id`、file_node 路由、一次性凭据、remark、任务输出/插件缓冲未列入清单；<8 字节的字符串被跳过；base64/派生/会话密钥不在覆盖范围；
   - `off`：只加密映像节。
-- **堆加密的排除范围**（不是“这些都不加密”的列表；映像节/头页仍按上文加密）：自身映像分配、arena、掩码机器码页、PEB、各线程 TEB 与用户栈、`KUSER_SHARED_DATA`（`0x7FFE0000`，内核共享只读页；实测加密它会让掩码线程立刻异常）。排除范围**不含** BOF/PE 插件映像与 Nt 跳板池，`full` 模式可能把它们一并加密。
+- **堆加密的排除范围**（不是“这些都不加密”的列表；映像节/头页仍按上文加密）：自身映像分配、arena、掩码机器码页、PEB、各线程 TEB 与用户栈（按 `DeallocationStack` 排除整段保留区）、掩码线程 TEB/栈、`KUSER_SHARED_DATA`（`0x7FFE0000`，内核共享只读页；实测加密它会让掩码线程立刻异常）。排除范围**不含** BOF/PE 插件映像与 Nt 跳板池，`full` 模式可能把它们一并加密。
 - **密钥流**：64 位种子（`UnixNano ^ pid<<17`）+ 每字节 LCG 推进；加解密同一段机器码，对称可逆。这是**轻量混淆**，不是 AES 等密码学保护；密钥/算法和掩码代码在进程内仍可被逆向/读取。
 
 **护栏与降级**：
 
-- 默认开启；`disable_sleep_mask` 或 `XT_NO_SLEEP_MASK=1` 关闭；`sleep_mask_heap` 配置/环境变量；`XT_SLEEP_MASK_VERBOSE=1` 日志；`XT_MASK_DEBUG_FILE` 排障文件；`XT_MASK_NO_HEADER=1` 跳过头页；`XT_MASK_FULL_MAX_REGION` 调 `full` 单区上限。
+- 手工配置默认开启；**生成载荷 1.9.1 起默认关闭**（内嵌 `disable_sleep_mask=true`，`tcp.json` 的 `lateral.builder.enable_sleep_mask=true` 可重新开启）。手工配置可用 `disable_sleep_mask` 或 `XT_NO_SLEEP_MASK=1` 关闭；`sleep_mask_heap` 配置/环境变量；`XT_SLEEP_MASK_VERBOSE=1` 日志；`XT_MASK_DEBUG_FILE` 排障文件；`XT_MASK_NO_HEADER=1` 跳过头页；`XT_MASK_FULL_MAX_REGION` 调 `full` 单区上限。
 - `sleepContext`：`taskInFlight()` 为真时只做 `NtDelayExecution`，不做混淆（避免挂起任务线程、避免任务新起 Go 线程撞上加密窗口）；睡眠时长 <500ms 不混淆；`sleepMaskUsable()` 需 Nt 可用、能定位映像、能构造掩码机器码；失败逐级回退。
 - `taskBusy` 只在 `executor.dispatch` 同步执行期间计数：0xB3 终端、0xB5 转发、0xB6 中继这类“受理即回执”的后台长驻任务**不持有** `taskBusy`；0xA8 BOF 的 `phase=async`/入口超时后线程也可能继续跑而不持有计数；`pluginSlot` 只是单会话位，不阻止混淆。它们仍可能在后续空闲时被混淆挂起/加密；新监听器应把 busy 计数扩展到任务生命周期（或明确关闭混淆）。
 - `-mask-test` 直接调 `sleepMasked`，绕过 `disable_sleep_mask`/`taskInFlight`，且**不读 `beacon.json`**（不调用 `loadConfig`/`setSleepMaskPolicy`）：要测 `off/full/needles` 只能设 `XT_SLEEP_MASK_HEAP=off|full|needles`，`XT_NO_SLEEP_MASK` 不会被自检遵守；默认 30 轮，`XT_MASK_TEST_SECONDS` 可调。**只在空配置手工构建中可用**：1.8.3 嵌入配置分支仍跳过 `flag.Parse` 且有意不引用自检入口（保持自检 marker 被 DCE）；保留控制台需 `XT_KEEP_CONSOLE=1`；仅调试使用。
 - 失败路径是“页保护恢复”级别，不是事务，且**不检查掩码线程退出码/解密完成标志**：掩码线程在加密窗口内异常结束（崩溃/提前退出）时，`WaitForSingleObject` 可能仍返回 `WAIT_OBJECT_0`，`sleepMasked` 可能返回 nil，主循环在残缺/加密映像上继续；等待超时路径先 `restoreProtect` 再 `TerminateThread`，若线程停在加密窗口，内存可能仍是密文，随后回退 `NtDelayExecution` 也不能修复；`maskThreadExclusions` 对 `threadInfo` 失败的线程静默跳过，不会中止本轮。建议增加解密完成标志/退出码检查，失败时终止进程或重建，而不是继续执行；`NtDelayExecution` 的 NTSTATUS 也未检查。
-- 线程枚举仍用 `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)`；挂起/恢复依赖 `NtSuspendThread/NtResumeThread`。枚举与挂起之间新起 Go 线程的竞态概率低，但存在；**同步 execute 期间**已禁用混淆，0xB3/0xB5/0xB6/BOF 异步等后台阶段不保证（见上）。
+- 线程枚举仍用 `CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD)`；挂起/恢复依赖 `NtSuspendThread/NtResumeThread`。1.9.1 的“调用方预挂起 + 静置 + 前后线程集合校验”缩小了竞态，但实测仍有检查后新起 OS 线程（`Wait/LpcReply`）进入加密窗口，故生成载荷默认关闭；**同步 execute 期间**已禁用混淆，0xB3/0xB5/0xB6/BOF 异步等后台阶段仍不保证（见上）。
 - 加密窗口内**所有参与加密的范围**（映像节、PE 头页、堆页）都会被设为 RWX（内容已加密），不只是 `.text`；RWX 页本身可能被高级 EDR 标记。新模板可考虑对纯数据/堆范围用 `PAGE_READWRITE`、仅对执行页保留执行位；`full` 的 auto 阈值与 `needles` 覆盖范围都有边界。
 
 **实测证据（来自仓库记录，非本文新测）**：

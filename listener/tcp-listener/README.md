@@ -8,8 +8,22 @@
 master ──gRPC 7970（单令牌鉴权）──▶ 本节点 ──TCP 27901（XTLP/1，AES-256-GCM）──▶ 后门
 ```
 
-- 当前版本：**1.9.0**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
+- 当前版本：**1.9.1**（见 [`VERSION`](VERSION) / [`CHANGELOG.md`](CHANGELOG.md)）
 - 安装包：`xt-package/1` 标准包，发布在 [`listener_tcp` release](https://github.com/pkcn445/xuantong_worker/releases)；安装说明见 [`packaging/README-package.md`](packaging/README-package.md)
+
+### 1.9.1 变更摘要
+
+- **缓解睡眠混淆竞态，并让生成载荷默认关闭睡眠混淆以规避偶发掉线**：表现为
+  上线后执行一条指令或约 20–30 秒静默退出（`0xC0000005` / `0xC0000096` /
+  `0xC000001D` / `0xC0000409`）。睡眠混淆侧已加固：调用方预挂起其它线程并
+  静置、挂起前后线程集合校验、掩码线程/整段线程栈保留区排除、调用方纳入挂起
+  列表；但“检查后新起 OS 线程”的残余竞态仍未完全消除，因此 **1.9.1 起生成
+  载荷默认写入 `disable_sleep_mask=true`**。需要时在 `tcp.json` 的
+  `lateral.builder` 下设置 `"enable_sleep_mask": true` 显式开启（风险自担），
+  手工 `beacon.json` 行为不变。验证：Win10 19045 + 360 14.0.1.1530
+  （`360Tray`/`ZhuDongFangYu` 运行中）默认生成载荷、默认文件名直接 WMI 启动
+  稳定运行 90s 并完成 `whoami`/A2；详见
+  [`CHANGELOG.md`](CHANGELOG.md) 与 [`beacons/beacon-tcp/HARDENING.md`](beacons/beacon-tcp/HARDENING.md) §2.2。
 
 ### 1.9.0 变更摘要
 
@@ -147,11 +161,11 @@ cd ../tcpproto && go test ./...
 cd listener/tcp-listener
 bash packaging/package.sh
 # 产物：
-#   dist/listener_tcp-v1.9.0-linux-amd64.tar.gz
+#   dist/listener_tcp-v1.9.1-linux-amd64.tar.gz
 #   dist/SHA256SUMS.txt
 
 # 目标机上：
-tar -xzf listener_tcp-v1.9.0-linux-amd64.tar.gz
+tar -xzf listener_tcp-v1.9.1-linux-amd64.tar.gz
 cd tcp-listener
 sudo XT_RPC_LISTEN=0.0.0.0:7970 XT_LISTEN_DATA=0.0.0.0:27901 sh ./install.sh
 
@@ -567,6 +581,11 @@ sh packaging/install.sh --render-only /tmp/tcp-render
   x86 注入/克隆与 PE32 反射加载、逐进程 `x86`/`x64` 架构上报（`proc_arch_v1`）；
   master 按目标进程架构自动选择 `amd64`/`386` `windows_shellcode`；BOF/PE 插件仍仅
   windows/amd64；
+- 1.9.1：睡眠混淆线程挂起竞态加固（预挂起其它线程、挂起前后线程集合校验、
+  整段线程栈保留区排除、挂起后 50ms 静置），并让**生成载荷默认关闭睡眠混淆**
+  以规避偶发静默退出/掉线（`0xC0000005`/`0xC0000096`/`0xC000001D`/
+  `0xC0000409`）；可在 `tcp.json` 的 `lateral.builder.enable_sleep_mask=true`
+  显式开启；Win10+360 默认生成载荷、默认文件名直接 WMI 启动 90s 且 A1/A2 正常；
 - 本仓库收录时配套改动（不改变节点对外版本）：SDK 不再随仓库提交、打包/安装脚本
  按 `xt-package/1` 重写、载荷编译的相对路径问题修复、编译集成用例支持 `XT_BEACON_SRC`。
 
